@@ -384,3 +384,357 @@ FROM users WHERE username = 'testuser';
 INSERT INTO tickets (user_id, subject, body, status, priority)
 SELECT id, 'Refund request', 'I would like a refund for my recent purchase.', 'in_progress', 'normal'
 FROM users WHERE username = 'testuser';
+
+-- ──────────────────────────────────────────────
+-- OAuth Service
+-- ──────────────────────────────────────────────
+
+CREATE SCHEMA IF NOT EXISTS oauth;
+
+CREATE TABLE oauth.oauth_clients (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    client_id VARCHAR(255) UNIQUE NOT NULL,
+    client_secret VARCHAR(255) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    redirect_uris JSONB DEFAULT '[]',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE oauth.oauth_codes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    code VARCHAR(255) UNIQUE NOT NULL,
+    client_id VARCHAR(255) NOT NULL,
+    user_id UUID REFERENCES users(id),
+    redirect_uri TEXT NOT NULL,
+    scope VARCHAR(255) DEFAULT 'openid',
+    used BOOLEAN DEFAULT false,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE oauth.oauth_tokens (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    access_token VARCHAR(255) UNIQUE NOT NULL,
+    refresh_token VARCHAR(255) UNIQUE NOT NULL,
+    client_id VARCHAR(255) NOT NULL,
+    user_id UUID REFERENCES users(id),
+    scope VARCHAR(255) DEFAULT 'openid',
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    refresh_expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_oauth_codes_code ON oauth.oauth_codes(code);
+CREATE INDEX idx_oauth_tokens_access ON oauth.oauth_tokens(access_token);
+
+-- Seed OAuth client
+INSERT INTO oauth.oauth_clients (client_id, client_secret, name, redirect_uris)
+VALUES (
+    'lab-portal-client',
+    '$2b$10$placeholder_secret_will_be_replaced',
+    'Lab Portal',
+    '["http://portal:3016/callback", "http://localhost:3016/callback"]'
+);
+
+-- ──────────────────────────────────────────────
+-- Storage Service
+-- ──────────────────────────────────────────────
+
+CREATE SCHEMA IF NOT EXISTS storage;
+
+CREATE TABLE storage.storage_objects (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    original_name VARCHAR(500) NOT NULL,
+    stored_name VARCHAR(500) NOT NULL,
+    mime_type VARCHAR(100),
+    size BIGINT,
+    file_path VARCHAR(1000) NOT NULL,
+    user_id UUID REFERENCES users(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_storage_user ON storage.storage_objects(user_id);
+
+-- ──────────────────────────────────────────────
+-- Payments Service
+-- ──────────────────────────────────────────────
+
+CREATE SCHEMA IF NOT EXISTS payments;
+
+CREATE TABLE payments.payment_records (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    amount DECIMAL(10, 2) NOT NULL,
+    currency VARCHAR(3) DEFAULT 'USD',
+    method VARCHAR(50),
+    status VARCHAR(50) DEFAULT 'pending',
+    transaction_id VARCHAR(255),
+    description TEXT,
+    refund_id VARCHAR(255),
+    refund_amount DECIMAL(10, 2),
+    metadata JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE payments.webhook_subscriptions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    url TEXT NOT NULL,
+    events TEXT[] DEFAULT ARRAY['*'],
+    secret VARCHAR(255) NOT NULL,
+    is_active BOOLEAN DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE payments.webhook_deliveries (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    webhook_id UUID REFERENCES payments.webhook_subscriptions(id),
+    event VARCHAR(100),
+    payload JSONB,
+    delivery_id VARCHAR(255) UNIQUE,
+    status VARCHAR(50) DEFAULT 'pending',
+    status_code INTEGER,
+    error TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_payments_status ON payments.payment_records(status);
+CREATE INDEX idx_payments_txn ON payments.payment_records(transaction_id);
+
+-- ──────────────────────────────────────────────
+-- Mail Service
+-- ──────────────────────────────────────────────
+
+CREATE SCHEMA IF NOT EXISTS mail;
+
+CREATE TABLE mail.mail_messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    from_address VARCHAR(255) NOT NULL,
+    to_addresses TEXT[] NOT NULL,
+    subject VARCHAR(500) NOT NULL,
+    body_text TEXT,
+    body_html TEXT,
+    is_read BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_mail_to ON mail.mail_messages(to_addresses);
+
+-- Seed a welcome email
+INSERT INTO mail.mail_messages (from_address, to_addresses, subject, body_text, body_html)
+VALUES (
+    'system@lab.local',
+    ARRAY['admin@lab.local'],
+    'BugBoundaries Lab v0.2 - System Initialized',
+    'Welcome to BugBoundaries Lab v0.2. All shared infrastructure services are online.',
+    '<h1>BugBoundaries Lab v0.2</h1><p>All shared infrastructure services are online.</p>'
+);
+
+-- ──────────────────────────────────────────────
+-- Internal API (no new tables, uses existing)
+-- ──────────────────────────────────────────────
+
+
+-- ──────────
+-- Connectly (Social)
+-- ──────────
+
+CREATE SCHEMA IF NOT EXISTS connectly;
+
+CREATE TABLE connectly.posts (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id),
+    content TEXT NOT NULL,
+    media_url VARCHAR(500),
+    is_public BOOLEAN DEFAULT true,
+    likes_count INTEGER DEFAULT 0,
+    comments_count INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE connectly.comments (
+    id SERIAL PRIMARY KEY,
+    post_id INTEGER REFERENCES connectly.posts(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id),
+    content TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE connectly.follows (
+    id SERIAL PRIMARY KEY,
+    follower_id UUID NOT NULL REFERENCES users(id),
+    following_id UUID NOT NULL REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE(follower_id, following_id)
+);
+
+CREATE TABLE connectly.notifications (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id),
+    type VARCHAR(50) NOT NULL,
+    reference_id INTEGER,
+    content TEXT,
+    is_read BOOLEAN DEFAULT false,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE connectly.messages (
+    id SERIAL PRIMARY KEY,
+    sender_id UUID NOT NULL REFERENCES users(id),
+    receiver_id UUID NOT NULL REFERENCES users(id),
+    content TEXT NOT NULL,
+    is_read BOOLEAN DEFAULT false,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- ──────────
+-- EduSpace (Education)
+-- ──────────
+
+CREATE SCHEMA IF NOT EXISTS eduspace;
+
+CREATE TABLE eduspace.courses (
+    id SERIAL PRIMARY KEY,
+    instructor_id INTEGER NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    slug VARCHAR(255) NOT NULL UNIQUE,
+    description TEXT DEFAULT '',
+    level VARCHAR(50) DEFAULT 'beginner',
+    max_students INTEGER DEFAULT 30,
+    is_published BOOLEAN DEFAULT false,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE eduspace.enrollments (
+    id SERIAL PRIMARY KEY,
+    course_id INTEGER REFERENCES eduspace.courses(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL,
+    enrolled_at TIMESTAMP DEFAULT NOW(),
+    status VARCHAR(50) DEFAULT 'active',
+    UNIQUE(course_id, student_id)
+);
+
+CREATE TABLE eduspace.assignments (
+    id SERIAL PRIMARY KEY,
+    course_id INTEGER REFERENCES eduspace.courses(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT DEFAULT '',
+    due_date TIMESTAMP,
+    max_score INTEGER DEFAULT 100,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE eduspace.submissions (
+    id SERIAL PRIMARY KEY,
+    assignment_id INTEGER REFERENCES eduspace.assignments(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL,
+    content TEXT,
+    file_url VARCHAR(500),
+    submitted_at TIMESTAMP DEFAULT NOW(),
+    grade INTEGER,
+    feedback TEXT,
+    status VARCHAR(50) DEFAULT 'submitted'
+);
+
+CREATE TABLE eduspace.grades (
+    id SERIAL PRIMARY KEY,
+    student_id INTEGER NOT NULL,
+    course_id INTEGER REFERENCES eduspace.courses(id) ON DELETE CASCADE,
+    assignment_id INTEGER REFERENCES eduspace.assignments(id) ON DELETE CASCADE,
+    score INTEGER,
+    graded_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE(student_id, assignment_id)
+);
+
+-- ──────────
+-- HelpDesk Service
+-- ──────────
+
+CREATE SCHEMA IF NOT EXISTS helpdesk;
+
+CREATE TABLE helpdesk.tickets (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    customer_id UUID REFERENCES users(id),
+    agent_id UUID REFERENCES users(id),
+    subject VARCHAR(500) NOT NULL,
+    body TEXT NOT NULL,
+    status VARCHAR(50) DEFAULT 'open',
+    priority VARCHAR(20) DEFAULT 'normal',
+    category VARCHAR(100),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_helpdesk_tickets_customer ON helpdesk.tickets(customer_id);
+CREATE INDEX idx_helpdesk_tickets_status ON helpdesk.tickets(status);
+CREATE INDEX idx_helpdesk_tickets_agent ON helpdesk.tickets(agent_id);
+
+CREATE TABLE helpdesk.messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    ticket_id UUID REFERENCES helpdesk.tickets(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id),
+    body TEXT NOT NULL,
+    message_type VARCHAR(50) DEFAULT 'customer_comment',
+    is_internal BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_helpdesk_messages_ticket ON helpdesk.messages(ticket_id);
+
+CREATE TABLE helpdesk.attachments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    ticket_id UUID REFERENCES helpdesk.tickets(id) ON DELETE CASCADE,
+    message_id UUID REFERENCES helpdesk.messages(id),
+    file_id UUID,
+    filename VARCHAR(500),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE helpdesk.kb_articles (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    title VARCHAR(500) NOT NULL,
+    slug VARCHAR(200) UNIQUE NOT NULL,
+    content TEXT NOT NULL,
+    category VARCHAR(100),
+    author_id UUID REFERENCES users(id),
+    views INTEGER DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE helpdesk.agent_stats (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    agent_id UUID REFERENCES users(id),
+    tickets_resolved INTEGER DEFAULT 0,
+    avg_response_time INTEGER,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Seed knowledge base articles
+INSERT INTO helpdesk.kb_articles (title, slug, content, category, author_id) VALUES
+(
+    'How to request a refund',
+    'how-to-request-refund',
+    'To request a refund for a recent purchase, open a ticket with your order number and reason. Refunds are typically processed within 5-7 business days after approval.',
+    'billing',
+    (SELECT id FROM users WHERE username = 'admin')
+),
+(
+    'Resetting your account password',
+    'reset-account-password',
+    'You can reset your password from the login screen using the forgot-password link. A reset link will be emailed to your registered address and expires in 24 hours.',
+    'account',
+    (SELECT id FROM users WHERE username = 'admin')
+),
+(
+    'Shipping times and tracking',
+    'shipping-times-tracking',
+    'Standard shipping takes 3-5 business days and expedited shipping 1-2 business days. Tracking numbers are emailed once your order ships.',
+    'product',
+    (SELECT id FROM users WHERE username = 'admin')
+);
+
+-- Seed agent stats for the admin support agent
+INSERT INTO helpdesk.agent_stats (agent_id, tickets_resolved, avg_response_time)
+SELECT id, 42, 15 FROM users WHERE username = 'admin';

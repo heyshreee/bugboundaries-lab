@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EduSpace - Learning Platform</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <nav id="navbar">
+      <div class="nav-brand" onclick="navigate('landing')">EduSpace</div>
+      <div class="nav-links">
+        <a onclick="navigate('courses')">Courses</a>
+        <a onclick="navigate('grades')" id="nav-grades" style="display:none">My Grades</a>
+        <a onclick="navigate('teacher')" id="nav-teacher" style="display:none">Dashboard</a>
+        <span id="nav-user" style="display:none"></span>
+        <a onclick="navigate('login')" id="nav-login">Login</a>
+        <a onclick="logout()" id="nav-logout" style="display:none">Logout</a>
+      </div>
+    </nav>
+    <main id="content"></main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

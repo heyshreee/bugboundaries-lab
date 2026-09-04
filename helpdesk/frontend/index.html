@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HelpDesk</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-brand" onclick="navigate('landing')">HelpDesk</div>
+    <nav class="navbar-links">
+      <button class="nav-link" onclick="navigate('tickets')">My Tickets</button>
+      <button class="nav-link" onclick="navigate('create')">New Ticket</button>
+      <button class="nav-link" onclick="navigate('kb')">Knowledge Base</button>
+    </nav>
+    <div class="navbar-actions">
+      <span id="navUser"></span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Landing -->
+    <section id="landingView" class="view">
+      <div class="hero">
+        <h1>HelpDesk</h1>
+        <p>Support that actually helps. Open a ticket or browse our knowledge base.</p>
+        <div class="hero-actions">
+          <button class="btn btn-primary btn-lg" onclick="navigate('create')">Create a Ticket</button>
+          <button class="btn btn-secondary btn-lg" onclick="navigate('kb')">Browse Knowledge Base</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- My Tickets -->
+    <section id="ticketsView" class="view" style="display:none">
+      <div class="view-header">
+        <h2>My Tickets</h2>
+        <button class="btn btn-primary" onclick="navigate('create')">New Ticket</button>
+      </div>
+      <div class="filters">
+        <select id="ticketStatusFilter" onchange="loadTickets()">
+          <option value="">All statuses</option>
+          <option value="open">Open</option>
+          <option value="in_progress">In Progress</option>
+          <option value="resolved">Resolved</option>
+          <option value="closed">Closed</option>
+        </select>
+      </div>
+      <div id="ticketsContainer" class="list-container"></div>
+    </section>
+
+    <!-- Create Ticket -->
+    <section id="createView" class="view" style="display:none">
+      <h2>Create a Ticket</h2>
+      <form class="card form-card" onsubmit="event.preventDefault(); createTicket()">
+        <label for="ticketSubject">Subject</label>
+        <input type="text" id="ticketSubject" class="input-block" required>
+        <label for="ticketCategory">Category</label>
+        <select id="ticketCategory" class="input-block">
+          <option value="">General</option>
+          <option value="billing">Billing</option>
+          <option value="technical">Technical</option>
+          <option value="product">Product</option>
+          <option value="account">Account</option>
+          <option value="other">Other</option>
+        </select>
+        <label for="ticketPriority">Priority</label>
+        <select id="ticketPriority" class="input-block">
+          <option value="normal">Normal</option>
+          <option value="high">High</option>
+          <option value="urgent">Urgent</option>
+          <option value="low">Low</option>
+        </select>
+        <label for="ticketBody">Description</label>
+        <textarea id="ticketBody" class="input-block" rows="6" required placeholder="Describe your issue in detail..."></textarea>
+        <button type="submit" class="btn btn-primary btn-block">Submit Ticket</button>
+      </form>
+    </section>
+
+    <!-- Ticket Detail -->
+    <section id="ticketDetailView" class="view" style="display:none">
+      <button class="btn btn-sm" onclick="navigate('tickets')">&larr; Back to tickets</button>
+      <div id="ticketDetail"></div>
+    </section>
+
+    <!-- Knowledge Base -->
+    <section id="kbView" class="view" style="display:none">
+      <h2>Knowledge Base</h2>
+      <div class="search-row">
+        <input type="text" id="kbSearch" class="input-block" placeholder="Search articles..." onkeydown="if(event.key==='Enter')loadKb()">
+        <button class="btn btn-primary" onclick="loadKb()">Search</button>
+      </div>
+      <div id="kbList" class="list-container"></div>
+      <div id="kbArticle" style="display:none"></div>
+    </section>
+  </main>
+
+  <!-- Login Modal -->
+  <div id="loginModal" class="modal" style="display:none">
+    <div class="modal-overlay" onclick="hideModal('loginModal')"></div>
+    <div class="modal-content card">
+      <h2>Log In</h2>
+      <form onsubmit="event.preventDefault(); doLogin()">
+        <input type="text" id="loginUsername" placeholder="Username or email" class="input-block" required>
+        <input type="password" id="loginPassword" placeholder="Password" class="input-block" required>
+        <button type="submit" class="btn btn-primary btn-block">Log In</button>
+      </form>
+      <p class="modal-alt">Don't have an account? <a href="#" onclick="hideModal('loginModal');showModal('registerModal')">Sign up</a></p>
+      <button class="modal-close" onclick="hideModal('loginModal')">&times;</button>
+    </div>
+  </div>
+
+  <!-- Register Modal -->
+  <div id="registerModal" class="modal" style="display:none">
+    <div class="modal-overlay" onclick="hideModal('registerModal')"></div>
+    <div class="modal-content card">
+      <h2>Sign Up</h2>
+      <form onsubmit="event.preventDefault(); doRegister()">
+        <input type="text" id="regUsername" placeholder="Username" class="input-block" required>
+        <input type="email" id="regEmail" placeholder="Email" class="input-block" required>
+        <input type="password" id="regPassword" placeholder="Password" class="input-block" required>
+        <input type="text" id="regDisplayName" placeholder="Display Name" class="input-block">
+        <button type="submit" class="btn btn-primary btn-block">Create Account</button>
+      </form>
+      <p class="modal-alt">Already have an account? <a href="#" onclick="hideModal('registerModal');showModal('loginModal')">Log in</a></p>
+      <button class="modal-close" onclick="hideModal('registerModal')">&times;</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" style="display:none"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

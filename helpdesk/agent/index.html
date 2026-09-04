@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HelpDesk &middot; Agent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-brand" onclick="navigate('dashboard')">HelpDesk <span class="brand-agent">Agent</span></div>
+    <nav class="navbar-links">
+      <button class="nav-link" onclick="navigate('dashboard')">Dashboard</button>
+      <button class="nav-link" onclick="navigate('queue')">Ticket Queue</button>
+      <button class="nav-link" onclick="navigate('kb')">Knowledge Base</button>
+    </nav>
+    <div class="navbar-actions">
+      <span id="navUser"></span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Dashboard -->
+    <section id="dashboardView" class="view">
+      <h2>Dashboard</h2>
+      <div id="dashboardStats" class="stat-grid"></div>
+      <div class="panel-row">
+        <div class="panel">
+          <h3>Recent Tickets</h3>
+          <div id="recentTickets" class="list-container"></div>
+        </div>
+        <div class="panel">
+          <h3>Agent Assignment</h3>
+          <div id="agentAssignments" class="list-container"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ticket Queue -->
+    <section id="queueView" class="view" style="display:none">
+      <h2>Ticket Queue</h2>
+      <div class="filters">
+        <select id="queueStatusFilter" onchange="loadQueue()">
+          <option value="">All statuses</option>
+          <option value="open">Open</option>
+          <option value="in_progress">In Progress</option>
+          <option value="resolved">Resolved</option>
+          <option value="closed">Closed</option>
+        </select>
+        <select id="queuePriorityFilter" onchange="loadQueue()">
+          <option value="">All priorities</option>
+          <option value="low">Low</option>
+          <option value="normal">Normal</option>
+          <option value="high">High</option>
+          <option value="urgent">Urgent</option>
+        </select>
+        <input type="text" id="queueSearch" class="input-sm" placeholder="Search subject or body..." onkeydown="if(event.key==='Enter')loadQueue()">
+        <button class="btn btn-primary" onclick="loadQueue()">Filter</button>
+      </div>
+      <div id="queueContainer" class="list-container"></div>
+    </section>
+
+    <!-- Ticket Detail -->
+    <section id="ticketDetailView" class="view" style="display:none">
+      <button class="btn btn-sm" onclick="navigate('queue')">&larr; Back to queue</button>
+      <div id="ticketDetail"></div>
+    </section>
+
+    <!-- Knowledge Base -->
+    <section id="kbView" class="view" style="display:none">
+      <div class="view-header">
+        <h2>Knowledge Base</h2>
+        <button class="btn btn-primary" onclick="showCreateArticle()">New Article</button>
+      </div>
+      <div class="search-row">
+        <input type="text" id="kbSearch" class="input-block" placeholder="Search articles..." onkeydown="if(event.key==='Enter')loadKb()">
+        <button class="btn btn-primary" onclick="loadKb()">Search</button>
+      </div>
+      <div id="kbList" class="list-container"></div>
+      <div id="kbArticle" style="display:none"></div>
+      <div id="createArticleForm" class="card" style="display:none">
+        <h3>Create Knowledge Base Article</h3>
+        <form onsubmit="event.preventDefault(); createArticle()">
+          <label for="artTitle">Title</label>
+          <input type="text" id="artTitle" class="input-block" required>
+          <label for="artCategory">Category</label>
+          <input type="text" id="artCategory" class="input-block" placeholder="e.g. billing, technical">
+          <label for="artSlug">Slug (optional, auto-generated if blank)</label>
+          <input type="text" id="artSlug" class="input-block" placeholder="my-article-slug">
+          <label for="artContent">Content</label>
+          <textarea id="artContent" class="input-block" rows="10" required></textarea>
+          <div class="btn-row">
+            <button type="submit" class="btn btn-primary">Publish</button>
+            <button type="button" class="btn" onclick="cancelCreateArticle()">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" style="display:none"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

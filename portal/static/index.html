@@ -6,117 +6,115 @@
   <title>BugBoundaries Lab — Portal</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background: #0f172a;
-      color: #e2e8f0;
-      min-height: 100vh;
-    }
-    .hero {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 60vh;
-      text-align: center;
-      padding: 2rem;
-    }
-    h1 {
-      font-size: 3rem;
-      margin-bottom: 0.5rem;
-      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .subtitle {
-      font-size: 1.25rem;
-      color: #94a3b8;
-      margin-bottom: 3rem;
-    }
-    .services {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 1.5rem;
-      max-width: 1000px;
-      width: 100%;
-      padding: 0 1rem;
-    }
-    .service-card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      padding: 1.5rem;
-      text-decoration: none;
-      color: inherit;
-      transition: transform 0.2s, border-color 0.2s;
-    }
-    .service-card:hover {
-      transform: translateY(-4px);
-      border-color: #3b82f6;
-    }
-    .service-card h3 {
-      font-size: 1.125rem;
-      margin-bottom: 0.5rem;
-      color: #f8fafc;
-    }
-    .service-card p {
-      font-size: 0.875rem;
-      color: #94a3b8;
-    }
-    .service-card .url {
-      font-size: 0.8rem;
-      color: #3b82f6;
-      margin-top: 0.75rem;
-      font-family: monospace;
-    }
-    footer {
-      text-align: center;
-      padding: 2rem;
-      color: #475569;
-      font-size: 0.875rem;
-    }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+    .hero { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 40vh; text-align: center; padding: 2rem; }
+    h1 { font-size: 3rem; margin-bottom: 0.5rem; background: linear-gradient(135deg, #3b82f6, #8b5cf6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .subtitle { font-size: 1.25rem; color: #94a3b8; margin-bottom: 2rem; }
+    .section { max-width: 1200px; margin: 0 auto; padding: 0 1rem 2rem; }
+    .section h2 { font-size: 1.125rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 1.25rem; text-decoration: none; color: inherit; transition: transform 0.2s, border-color 0.2s; }
+    .card:hover { transform: translateY(-3px); border-color: #3b82f6; }
+    .card h3 { font-size: 1rem; margin-bottom: 0.375rem; color: #f8fafc; }
+    .card p { font-size: 0.8rem; color: #94a3b8; }
+    .card .url { font-size: 0.75rem; color: #3b82f6; margin-top: 0.5rem; font-family: monospace; }
+    .card .tag { display: inline-block; background: #334155; padding: 0.125rem 0.5rem; border-radius: 4px; font-size: 0.65rem; color: #94a3b8; margin-top: 0.5rem; margin-right: 0.25rem; }
+    footer { text-align: center; padding: 2rem; color: #475569; font-size: 0.8rem; }
   </style>
 </head>
 <body>
   <div class="hero">
     <h1>BugBoundaries Lab</h1>
     <p class="subtitle">Your local Internet for bug bounty training</p>
+  </div>
 
-    <div class="services">
-      <a href="http://shop.lab.local" class="service-card">
+  <div class="section">
+    <h2>Applications</h2>
+    <div class="grid">
+      <a href="http://shop.lab.local" class="card">
         <h3>ShopSphere</h3>
-        <p>E-commerce platform with products, orders, reviews, and support tickets.</p>
+        <p>E-commerce platform with products, orders, reviews, coupons, and support.</p>
         <div class="url">shop.lab.local</div>
       </a>
-
-      <a href="http://identity.lab.local" class="service-card">
-        <h3>Identity Service</h3>
-        <p>Centralized authentication, user management, and session handling.</p>
-        <div class="url">identity.lab.local</div>
+      <a href="http://social.lab.local" class="card">
+        <h3>Connectly</h3>
+        <p>Social media platform with posts, comments, followers, messages, and groups.</p>
+        <div class="url">social.lab.local</div>
       </a>
-
-      <a href="http://research.lab.local" class="service-card">
-        <h3>Research Workspace</h3>
-        <p>Track assets, endpoints, findings, andPoCs. (Coming soon)</p>
-        <div class="url">research.lab.local</div>
+      <a href="http://edu.lab.local" class="card">
+        <h3>EduSpace</h3>
+        <p>Learning platform with courses, assignments, submissions, and grades.</p>
+        <div class="url">edu.lab.local</div>
       </a>
-
-      <a href="http://admin.lab.local" class="service-card">
-        <h3>Instructor Console</h3>
-        <p>Monitor learner progress, challenges, and lab telemetry. (Coming soon)</p>
-        <div class="url">admin.lab.local</div>
-      </a>
-
-      <a href="http://lab-engine.lab.local" class="service-card">
-        <h3>Lab Engine</h3>
-        <p>Event collection and challenge evaluation system. (Coming soon)</p>
-        <div class="url">lab-engine.lab.local</div>
+      <a href="http://support.lab.local" class="card">
+        <h3>HelpDesk</h3>
+        <p>Support ticketing system with knowledge base, agents, and internal notes.</p>
+        <div class="url">support.lab.local</div>
       </a>
     </div>
   </div>
 
-  <footer>
-    BugBoundaries Lab v0.1 — Foundation
-  </footer>
+  <div class="section">
+    <h2>Shared Infrastructure</h2>
+    <div class="grid">
+      <a href="http://identity.lab.local" class="card">
+        <h3>Identity</h3>
+        <p>Centralized authentication and user management.</p>
+        <div class="url">identity.lab.local</div>
+      </a>
+      <a href="http://oauth.lab.local" class="card">
+        <h3>OAuth Provider</h3>
+        <p>OAuth 2.0 / OIDC authorization server for cross-app SSO.</p>
+        <div class="url">oauth.lab.local</div>
+      </a>
+      <a href="http://storage.lab.local" class="card">
+        <h3>Object Storage</h3>
+        <p>Shared file storage used by all applications.</p>
+        <div class="url">storage.lab.local</div>
+      </a>
+      <a href="http://payments.lab.local" class="card">
+        <h3>Payments</h3>
+        <p>Synthetic payment processing with webhooks.</p>
+        <div class="url">payments.lab.local</div>
+      </a>
+      <a href="http://mail.lab.local" class="card">
+        <h3>Mail</h3>
+        <p>Synthetic email service with mailbox viewer.</p>
+        <div class="url">mail.lab.local</div>
+      </a>
+      <a href="http://internal.lab.local" class="card">
+        <h3>Internal API</h3>
+        <p>Internal company API with user data and system config.</p>
+        <div class="url">internal.lab.local</div>
+        <span class="tag">internal</span>
+      </a>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Control Plane</h2>
+    <div class="grid">
+      <a href="http://research.lab.local" class="card">
+        <h3>Research Workspace</h3>
+        <p>Track assets, endpoints, findings, and PoCs.</p>
+        <div class="url">research.lab.local</div>
+        <span class="tag">coming soon</span>
+      </a>
+      <a href="http://admin.lab.local" class="card">
+        <h3>Instructor Console</h3>
+        <p>Monitor learner progress and lab telemetry.</p>
+        <div class="url">admin.lab.local</div>
+        <span class="tag">coming soon</span>
+      </a>
+      <a href="http://lab-engine.lab.local" class="card">
+        <h3>Lab Engine</h3>
+        <p>Event collection and challenge evaluation.</p>
+        <div class="url">lab-engine.lab.local</div>
+        <span class="tag">coming soon</span>
+      </a>
+    </div>
+  </div>
+
+  <footer>BugBoundaries Lab v0.2 — Multi-Application Ecosystem</footer>
 </body>
 </html>

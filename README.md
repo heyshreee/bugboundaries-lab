@@ -10,16 +10,23 @@ BugBoundaries Lab is not a CTF. It's a **believable local Internet** with multip
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the complete system design.
 
-## Current Status — v0.1 Foundation
+## Current Status — v0.2 Multi-Application Ecosystem
 
 | Component | Status |
 |---|---|
-| Docker Compose | Done |
-| Nginx gateway | Done |
+| Docker Compose (16 containers) | Done |
+| Nginx gateway (4 networks) | Done |
 | PostgreSQL schema | Done |
 | Identity service | Done |
-| ShopSphere API | Done |
-| ShopSphere frontend | Done |
+| ShopSphere | Done |
+| Connectly (social) | Done |
+| EduSpace (education) | Done |
+| HelpDesk (support) | Done |
+| OAuth provider | Done |
+| Object storage | Done |
+| Payments | Done |
+| Mail service | Done |
+| Internal API | Done |
 | Portal | Done |
 | Research workspace | Stub |
 | Admin console | Stub |
@@ -53,8 +60,16 @@ docker compose up --build -d
 |---|---|
 | Portal | http://portal.lab.local |
 | ShopSphere | http://shop.lab.local |
+| Connectly | http://social.lab.local |
+| EduSpace | http://edu.lab.local |
+| HelpDesk | http://support.lab.local |
+| Agent Dashboard | http://agent.support.lab.local |
 | Identity | http://identity.lab.local |
-| Shop API | http://api.shop.lab.local |
+| OAuth | http://oauth.lab.local |
+| Storage | http://storage.lab.local |
+| Payments | http://payments.lab.local |
+| Mail | http://mail.lab.local |
+| Internal API | http://internal.lab.local |
 | Research | http://research.lab.local |
 | Admin | http://admin.lab.local |
 | Lab Engine | http://lab-engine.lab.local |
@@ -79,25 +94,31 @@ stop.bat
 Centralized authentication, user management, sessions. All apps consume this.
 
 ### ShopSphere (`shop.lab.local`)
-E-commerce platform with:
-- Products, categories, search
-- Cart, checkout, orders
-- Reviews, ratings
-- Coupons, discounts
-- Support tickets
-- File uploads
+E-commerce platform with products, cart, checkout, orders, reviews, coupons, and support tickets.
 
-### Portal (`portal.lab.local`)
-Landing page linking to all services.
+### Connectly (`social.lab.local`)
+Social media platform with posts, comments, follows, notifications, and direct messages.
 
-### Research Workspace (`research.lab.local`)
-Stub — will track assets, endpoints, findings, PoCs.
+### EduSpace (`edu.lab.local`)
+Learning platform with courses, enrollments, assignments, submissions, and grades.
 
-### Admin Console (`admin.lab.local`)
-Stub — instructor dashboard for monitoring progress.
+### HelpDesk (`support.lab.local`)
+Support ticketing system with customer dashboard, knowledge base, and agent dashboard.
 
-### Lab Engine (`lab-engine.lab.local`)
-Event collection and challenge evaluation skeleton.
+### Shared Infrastructure
+
+- **OAuth** (`oauth.lab.local`) — OAuth 2.0 / OIDC authorization server
+- **Storage** (`storage.lab.local`) — Shared object storage
+- **Payments** (`payments.lab.local`) — Synthetic payment processing
+- **Mail** (`mail.lab.local`) — Synthetic email service
+- **Internal API** (`internal.lab.local`) — Internal company data (users, orgs, config, reports)
+
+### Control Plane
+
+- **Portal** (`portal.lab.local`) — Landing page
+- **Research Workspace** (`research.lab.local`) — Stub
+- **Admin Console** (`admin.lab.local`) — Stub
+- **Lab Engine** (`lab-engine.lab.local`) — Event collection skeleton
 
 ## Database
 
@@ -109,11 +130,22 @@ User:     bbadmin
 Password: bbadmin_secret_2024
 ```
 
+Schemas: `public` (users/organizations), `shop`, `connectly`, `eduspace`, `helpdesk`, `oauth`, `storage`, `payments`, `mail`
+
 Connect directly:
 
 ```bash
 docker compose exec postgres psql -U bbadmin -d bugboundaries
 ```
+
+## Docker Networks
+
+| Network | Purpose |
+|---|---|
+| `frontend` | Nginx, apps, shared infra |
+| `backend` | Inter-service communication |
+| `internal` | Internal API only |
+| `database` | PostgreSQL access |
 
 ## Development
 
