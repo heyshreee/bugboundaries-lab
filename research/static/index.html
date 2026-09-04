@@ -4,20 +4,217 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Research Workspace — BugBoundaries Lab</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-    .stub { text-align: center; padding: 2rem; }
-    h1 { font-size: 2rem; margin-bottom: 1rem; }
-    p { color: #94a3b8; margin-bottom: 2rem; }
-    .badge { background: #334155; padding: 0.5rem 1rem; border-radius: 20px; font-size: 0.875rem; color: #94a3b8; }
-  </style>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="stub">
+
+<header>
+  <div class="header-inner">
     <h1>Research Workspace</h1>
-    <p>Track assets, endpoints, findings, and PoCs.</p>
-    <div class="badge">Coming in v0.4</div>
+    <span class="subtitle">BugBoundaries Lab</span>
+    <div class="header-actions">
+      <button class="btn btn-sm" onclick="exportAll()">Export All JSON</button>
+      <label class="btn btn-sm btn-outline" style="cursor:pointer">
+        Import All JSON
+        <input type="file" accept=".json" id="importAllFile" style="display:none" onchange="importAll(event)">
+      </label>
+    </div>
   </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="assets" onclick="switchTab('assets')">Assets</button>
+  <button class="tab" data-tab="endpoints" onclick="switchTab('endpoints')">Endpoints</button>
+  <button class="tab" data-tab="findings" onclick="switchTab('findings')">Findings</button>
+  <button class="tab" data-tab="notes" onclick="switchTab('notes')">Notes</button>
+</nav>
+
+<main>
+  <!-- ===== ASSETS TAB ===== -->
+  <section class="panel" id="panel-assets">
+    <div class="panel-header">
+      <h2>Asset Inventory</h2>
+      <div class="panel-actions">
+        <button class="btn btn-sm" onclick="exportTab('assets')">Export</button>
+        <label class="btn btn-sm btn-outline" style="cursor:pointer">
+          Import
+          <input type="file" accept=".json" style="display:none" onchange="importTab(event,'assets')">
+        </label>
+      </div>
+    </div>
+    <form id="form-asset" onsubmit="addRow('assets',event)">
+      <div class="form-row">
+        <input name="asset" placeholder="Asset (e.g. api.target.com)" required>
+        <select name="type">
+          <option value="subdomain">Subdomain</option>
+          <option value="ip">IP</option>
+          <option value="url">URL</option>
+          <option value="port">Port</option>
+        </select>
+        <select name="status">
+          <option value="unknown">Unknown</option>
+          <option value="live">Live</option>
+          <option value="dead">Dead</option>
+        </select>
+        <input name="notes" placeholder="Notes">
+        <button type="submit" class="btn">Add</button>
+      </div>
+    </form>
+    <div class="table-wrap">
+      <table id="table-assets">
+        <thead>
+          <tr>
+            <th>Asset</th><th>Type</th><th>Status</th><th>Discovered</th><th>Notes</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="empty-state" id="empty-assets">No assets yet. Add one above.</div>
+  </section>
+
+  <!-- ===== ENDPOINTS TAB ===== -->
+  <section class="panel hidden" id="panel-endpoints">
+    <div class="panel-header">
+      <h2>Endpoint Catalog</h2>
+      <div class="panel-actions">
+        <button class="btn btn-sm" onclick="exportTab('endpoints')">Export</button>
+        <label class="btn btn-sm btn-outline" style="cursor:pointer">
+          Import
+          <input type="file" accept=".json" style="display:none" onchange="importTab(event,'endpoints')">
+        </label>
+      </div>
+    </div>
+    <form id="form-endpoint" onsubmit="addRow('endpoints',event)">
+      <div class="form-row">
+        <select name="method">
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="DELETE">DELETE</option>
+          <option value="PATCH">PATCH</option>
+          <option value="OPTIONS">OPTIONS</option>
+        </select>
+        <input name="path" placeholder="/api/v1/users" required>
+        <input name="parameters" placeholder="Parameters">
+        <select name="auth_required">
+          <option value="no">Auth: No</option>
+          <option value="yes">Auth: Yes</option>
+          <option value="unknown">Auth: Unknown</option>
+        </select>
+        <input name="response_type" placeholder="Response type">
+        <input name="notes" placeholder="Notes">
+        <button type="submit" class="btn">Add</button>
+      </div>
+    </form>
+    <div class="table-wrap">
+      <table id="table-endpoints">
+        <thead>
+          <tr>
+            <th>Method</th><th>Path</th><th>Parameters</th><th>Auth</th><th>Response</th><th>Notes</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="empty-state" id="empty-endpoints">No endpoints yet. Add one above.</div>
+  </section>
+
+  <!-- ===== FINDINGS TAB ===== -->
+  <section class="panel hidden" id="panel-findings">
+    <div class="panel-header">
+      <h2>Findings List</h2>
+      <div class="panel-actions">
+        <button class="btn btn-sm" onclick="exportTab('findings')">Export</button>
+        <label class="btn btn-sm btn-outline" style="cursor:pointer">
+          Import
+          <input type="file" accept=".json" style="display:none" onchange="importTab(event,'findings')">
+        </label>
+      </div>
+    </div>
+    <form id="form-finding" onsubmit="addRow('findings',event)">
+      <div class="form-row form-row-findings">
+        <input name="title" placeholder="Title" required>
+        <select name="severity">
+          <option value="Critical">Critical</option>
+          <option value="High">High</option>
+          <option value="Medium" selected>Medium</option>
+          <option value="Low">Low</option>
+          <option value="Info">Info</option>
+        </select>
+        <select name="category">
+          <option value="XSS">XSS</option>
+          <option value="SSRF">SSRF</option>
+          <option value="IDOR">IDOR</option>
+          <option value="SQLi">SQLi</option>
+          <option value="CSRF">CSRF</option>
+          <option value="Auth Bypass">Auth Bypass</option>
+          <option value="RCE">RCE</option>
+          <option value="Info Disclosure">Info Disclosure</option>
+          <option value="Business Logic">Business Logic</option>
+          <option value="Other">Other</option>
+        </select>
+        <input name="endpoint" placeholder="Endpoint">
+        <select name="status">
+          <option value="open">Open</option>
+          <option value="fixed">Fixed</option>
+          <option value="false-positive">False Positive</option>
+        </select>
+        <input name="evidence" placeholder="Evidence / PoC link">
+        <button type="submit" class="btn">Add</button>
+      </div>
+    </form>
+    <div class="table-wrap">
+      <table id="table-findings">
+        <thead>
+          <tr>
+            <th>Title</th><th>Severity</th><th>Category</th><th>Endpoint</th><th>Status</th><th>Evidence</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="empty-state" id="empty-findings">No findings yet. Add one above.</div>
+  </section>
+
+  <!-- ===== NOTES TAB ===== -->
+  <section class="panel hidden" id="panel-notes">
+    <div class="panel-header">
+      <h2>Notes</h2>
+      <div class="panel-actions">
+        <button class="btn btn-sm" onclick="exportNotes()">Export JSON</button>
+        <button class="btn btn-sm btn-outline" onclick="downloadNotesMd()">Export Markdown</button>
+        <label class="btn btn-sm btn-outline" style="cursor:pointer">
+          Import
+          <input type="file" accept=".json" style="display:none" onchange="importNotes(event)">
+        </label>
+      </div>
+    </div>
+    <div class="notes-editor">
+      <textarea id="notes-area" placeholder="Write your research notes here in Markdown..."></textarea>
+      <div class="notes-preview" id="notes-preview"></div>
+    </div>
+    <div class="notes-status">
+      <span id="notes-status">Saved to localStorage</span>
+      <button class="btn btn-sm" onclick="renderNotesPreview()">Preview Markdown</button>
+    </div>
+  </section>
+</main>
+
+<div class="modal-overlay hidden" id="editModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Edit Row</h3>
+      <button class="btn-close" onclick="closeModal()">&times;</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
+      <button class="btn" onclick="saveModal()">Save</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
 </body>
 </html>

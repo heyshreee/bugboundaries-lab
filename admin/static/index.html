@@ -4,20 +4,192 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Instructor Console — BugBoundaries Lab</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-    .stub { text-align: center; padding: 2rem; }
-    h1 { font-size: 2rem; margin-bottom: 1rem; }
-    p { color: #94a3b8; margin-bottom: 2rem; }
-    .badge { background: #334155; padding: 0.5rem 1rem; border-radius: 20px; font-size: 0.875rem; color: #94a3b8; }
-  </style>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="stub">
-    <h1>Instructor Console</h1>
-    <p>Monitor learner progress, challenges, and lab telemetry.</p>
-    <div class="badge">Coming in v0.6</div>
-  </div>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <span class="brand-icon">BB</span>
+      <span class="brand-text">Instructor Console</span>
+    </div>
+    <nav class="sidebar-nav">
+      <a href="#" class="nav-item active" data-view="dashboard">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 6a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1v-6zm10 0a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"/></svg>
+        Dashboard
+      </a>
+      <a href="#" class="nav-item" data-view="learners">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zm8 0a3 3 0 11-6 0 3 3 0 016 0zm-4.07 11c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"/></svg>
+        Learners
+      </a>
+      <a href="#" class="nav-item" data-view="events">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clip-rule="evenodd"/></svg>
+        Events
+      </a>
+      <a href="#" class="nav-item" data-view="challenges">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
+        Challenges
+      </a>
+      <a href="#" class="nav-item" data-view="services">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M2 5a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H4a2 2 0 01-2-2V5zm14 1a1 1 0 11-2 0 1 1 0 012 0zM2 13a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H4a2 2 0 01-2-2v-2zm14 1a1 1 0 11-2 0 1 1 0 012 0z" clip-rule="evenodd"/></svg>
+        Services
+      </a>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="auto-refresh-indicator" id="refreshIndicator">
+        <span class="pulse"></span>
+        Auto-refresh: 30s
+      </div>
+    </div>
+  </aside>
+
+  <main class="main-content">
+    <header class="top-header">
+      <h1>Instructor Console — <span class="accent">BugBoundaries Lab</span></h1>
+      <div class="header-meta">
+        <span id="clock"></span>
+      </div>
+    </header>
+
+    <!-- Dashboard View -->
+    <section class="view active" id="view-dashboard">
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Total Learners</div>
+          <div class="stat-value" id="stat-learners">—</div>
+          <div class="stat-sub">registered accounts</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Total Events</div>
+          <div class="stat-value" id="stat-events">—</div>
+          <div class="stat-sub">all time</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Events Today</div>
+          <div class="stat-value" id="stat-events-today">—</div>
+          <div class="stat-sub" id="stat-events-today-date"></div>
+        </div>
+        <div class="stat-card accent">
+          <div class="stat-label">Completion Rate</div>
+          <div class="stat-value" id="stat-completion-rate">—</div>
+          <div class="stat-sub" id="stat-completion-detail"></div>
+        </div>
+      </div>
+
+      <div class="dashboard-grid">
+        <div class="card">
+          <h3>Events by Type</h3>
+          <div id="events-by-type-chart" class="chart-area"></div>
+        </div>
+        <div class="card">
+          <h3>Challenge Completions</h3>
+          <div id="challenge-completions-chart" class="chart-area"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Learners View -->
+    <section class="view" id="view-learners">
+      <div class="view-header">
+        <h2>Learners</h2>
+        <div class="view-controls">
+          <input type="text" id="learner-search" placeholder="Search by name or email..." class="search-input">
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="learners-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Events</th>
+              <th>Challenges Completed</th>
+              <th>Registered</th>
+            </tr>
+          </thead>
+          <tbody id="learners-body">
+            <tr><td colspan="5" class="loading-cell">Loading learners...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination" id="learners-pagination"></div>
+    </section>
+
+    <!-- Events View -->
+    <section class="view" id="view-events">
+      <div class="view-header">
+        <h2>Event Feed</h2>
+        <div class="view-controls">
+          <select id="event-type-filter" class="filter-select">
+            <option value="">All Event Types</option>
+          </select>
+          <span class="event-count" id="event-count"></span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="events-table">
+          <thead>
+            <tr>
+              <th class="col-expand"></th>
+              <th>Timestamp</th>
+              <th>Event Type</th>
+              <th>Source</th>
+              <th>User ID</th>
+            </tr>
+          </thead>
+          <tbody id="events-body">
+            <tr><td colspan="5" class="loading-cell">Loading events...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination" id="events-pagination"></div>
+    </section>
+
+    <!-- Challenges View -->
+    <section class="view" id="view-challenges">
+      <div class="view-header">
+        <h2>Challenge Leaderboard</h2>
+        <div class="view-controls">
+          <select id="challenge-category-filter" class="filter-select">
+            <option value="">All Categories</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="challenges-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Challenge</th>
+              <th>Category</th>
+              <th>Difficulty</th>
+              <th>Points</th>
+              <th>Started</th>
+              <th>Completed</th>
+              <th>Failed</th>
+              <th>Rate</th>
+            </tr>
+          </thead>
+          <tbody id="challenges-body">
+            <tr><td colspan="9" class="loading-cell">Loading challenges...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Services View -->
+    <section class="view" id="view-services">
+      <div class="view-header">
+        <h2>Service Health</h2>
+        <div class="view-controls">
+          <button class="btn btn-sm" id="refresh-services">Refresh</button>
+          <span class="last-checked" id="services-last-checked"></span>
+        </div>
+      </div>
+      <div class="services-grid" id="services-grid">
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
 </body>
 </html>

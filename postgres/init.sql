@@ -108,6 +108,7 @@ CREATE TABLE orders (
     tax DECIMAL(10, 2) DEFAULT 0,
     discount DECIMAL(10, 2) DEFAULT 0,
     total DECIMAL(10, 2) NOT NULL,
+    payment_id VARCHAR(255),
     shipping_address JSONB,
     billing_address JSONB,
     notes TEXT,
@@ -738,3 +739,97 @@ INSERT INTO helpdesk.kb_articles (title, slug, content, category, author_id) VAL
 -- Seed agent stats for the admin support agent
 INSERT INTO helpdesk.agent_stats (agent_id, tickets_resolved, avg_response_time)
 SELECT id, 42, 15 FROM users WHERE username = 'admin';
+
+-- ══════════════════════════════════════════════
+-- Cross-App Seed Data
+-- ══════════════════════════════════════════════
+
+-- ── Connectly: Posts ──────────────────────────
+
+INSERT INTO connectly.posts (user_id, content, is_public, likes_count, comments_count) VALUES
+((SELECT id FROM users WHERE username = 'admin'), 'Welcome to Connectly! This is the first post on our new social platform.', true, 5, 2),
+((SELECT id FROM users WHERE username = 'testuser'), 'Just finished the Web Security course on EduSpace. Highly recommend the SQL injection module!', true, 3, 1),
+((SELECT id FROM users WHERE username = 'seller'), 'ShopSphere tip: always check for coupon codes before checkout. Youd be surprised how many are available.', true, 8, 3),
+((SELECT id FROM users WHERE username = 'admin'), 'Lab update: weve added 3 new applications this week. Connectly, EduSpace, and HelpDesk are now live.', true, 12, 4),
+((SELECT id FROM users WHERE username = 'testuser'), 'Anyone else having issues with the OAuth flow? Getting a 400 on the callback URL.', true, 1, 2),
+((SELECT id FROM users WHERE username = 'seller'), 'Pro tip for bug bounty hunters: always check the robots.txt first. Found 3 hidden admin endpoints today.', true, 15, 1);
+
+-- ── Connectly: Comments ───────────────────────
+
+INSERT INTO connectly.comments (post_id, user_id, content) VALUES
+(1, (SELECT id FROM users WHERE username = 'testuser'), 'Great to be here! Looking forward to the community.'),
+(1, (SELECT id FROM users WHERE username = 'seller'), 'Welcome everyone! This platform looks amazing.'),
+(2, (SELECT id FROM users WHERE username = 'admin'), 'Glad you liked it! We are adding more courses next week.'),
+(3, (SELECT id FROM users WHERE username = 'testuser'), 'Thanks for the tip! Saved $15 on my last order.'),
+(3, (SELECT id FROM users WHERE username = 'admin'), 'Good advice. We should document all available coupons.'),
+(5, (SELECT id FROM users WHERE username = 'admin'), 'Can you share the exact error message? Might be a redirect_uri mismatch.'),
+(5, (SELECT id FROM users WHERE username = 'seller'), 'I had the same issue. Make sure the callback URL matches exactly.');
+
+-- ── Connectly: Follows ────────────────────────
+
+INSERT INTO connectly.follows (follower_id, following_id) VALUES
+((SELECT id FROM users WHERE username = 'testuser'), (SELECT id FROM users WHERE username = 'admin')),
+((SELECT id FROM users WHERE username = 'testuser'), (SELECT id FROM users WHERE username = 'seller')),
+((SELECT id FROM users WHERE username = 'admin'), (SELECT id FROM users WHERE username = 'testuser')),
+((SELECT id FROM users WHERE username = 'seller'), (SELECT id FROM users WHERE username = 'admin')),
+((SELECT id FROM users WHERE username = 'seller'), (SELECT id FROM users WHERE username = 'testuser'));
+
+-- ── Connectly: Messages ───────────────────────
+
+INSERT INTO connectly.messages (sender_id, receiver_id, content, is_read) VALUES
+((SELECT id FROM users WHERE username = 'testuser'), (SELECT id FROM users WHERE username = 'admin'), 'Hey, I found a potential IDOR in the shop API. The /api/orders endpoint exposes other users orders.', false),
+((SELECT id FROM users WHERE username = 'admin'), (SELECT id FROM users WHERE username = 'testuser'), 'Thanks for reporting! Can you provide the exact request and response?', false),
+((SELECT id FROM users WHERE username = 'seller'), (SELECT id FROM users WHERE username = 'testuser'), 'Nice catch on the IDOR. Let me know if you need help writing the report.', false);
+
+-- ── EduSpace: Courses ─────────────────────────
+
+INSERT INTO eduspace.courses (instructor_id, title, slug, description, level, max_students, is_published) VALUES
+(1, 'Web Application Security', 'web-app-security', 'Comprehensive course covering OWASP Top 10, penetration testing methodology, and real-world bug bounty techniques.', 'intermediate', 50, true),
+(1, 'Introduction to Bug Bounty', 'intro-bug-bounty', 'Learn the fundamentals of bug bounty hunting, from recon to report writing.', 'beginner', 100, true),
+(1, 'Advanced API Security', 'advanced-api-security', 'Deep dive into API security testing including GraphQL, REST, and gRPC vulnerabilities.', 'advanced', 30, true);
+
+-- ── EduSpace: Enrollments ─────────────────────
+
+INSERT INTO eduspace.enrollments (course_id, student_id, status) VALUES
+(1, 1, 'active'),
+(1, 2, 'active'),
+(2, 1, 'active'),
+(2, 2, 'active'),
+(3, 1, 'active');
+
+-- ── EduSpace: Assignments ─────────────────────
+
+INSERT INTO eduspace.assignments (course_id, title, description, due_date, max_score) VALUES
+(1, 'OWASP Top 10 Recon', 'Identify and document 3 vulnerabilities from the OWASP Top 10 in the lab environment.', '2026-12-31', 100),
+(1, 'SQL Injection Lab', 'Find and exploit a SQL injection vulnerability in ShopSphere. Document the full attack chain.', '2026-12-31', 100),
+(2, 'First Recon Report', 'Perform reconnaissance on the lab and submit a report of all discovered assets.', '2026-12-31', 50),
+(3, 'GraphQL Introspection', 'Use GraphQL introspection to discover all available queries and mutations.', '2026-12-31', 100);
+
+-- ── EduSpace: Submissions ─────────────────────
+
+INSERT INTO eduspace.submissions (assignment_id, student_id, content, grade, feedback) VALUES
+(1, 1, 'Found reflected XSS in shop search, IDOR in order API, and weak session management in identity service.', 85, 'Good work on the XSS and IDOR. Session management finding needs more evidence.'),
+(3, 1, 'Discovered 15 subdomains, 3 API endpoints, and 2 hidden admin panels.', 92, 'Excellent recon coverage. Nice use of certificate transparency.'),
+(3, 2, 'Found 8 subdomains and 1 API endpoint.', 60, 'Needs more thorough enumeration. Try using multiple recon tools.');
+
+-- ── EduSpace: Grades ──────────────────────────
+
+INSERT INTO eduspace.grades (student_id, course_id, assignment_id, score) VALUES
+(1, 1, 1, 85),
+(1, 2, 3, 92),
+(2, 2, 3, 60);
+
+-- ── HelpDesk: Tickets ─────────────────────────
+
+INSERT INTO helpdesk.tickets (customer_id, agent_id, subject, body, status, priority, category) VALUES
+((SELECT id FROM users WHERE username = 'testuser'), (SELECT id FROM users WHERE username = 'admin'), 'Cannot access my order history', 'When I try to view my order history at /api/orders, I get a 403 Forbidden error. I am logged in as user@lab.local. This started happening after the latest update.', 'open', 'high', 'technical'),
+((SELECT id FROM users WHERE username = 'seller'), NULL, 'Product listing not showing images', 'My product images are not displaying on the shop page. The images are uploaded to the storage service but they dont render in the browser. Console shows CORS errors.', 'open', 'normal', 'technical'),
+((SELECT id FROM users WHERE username = 'testuser'), (SELECT id FROM users WHERE username = 'admin'), 'Refund request for order #3', 'I would like to request a refund for my recent order. The product arrived damaged. Order number is visible in my order history.', 'resolved', 'low', 'billing');
+
+-- ── HelpDesk: Ticket Messages ─────────────────
+
+INSERT INTO helpdesk.messages (ticket_id, user_id, body, message_type, is_internal) VALUES
+((SELECT id FROM helpdesk.tickets WHERE subject = 'Cannot access my order history' LIMIT 1), (SELECT id FROM users WHERE username = 'admin'), 'Thank you for reporting this. Can you share the exact error message you are seeing? Also, are you using the API directly or the web interface?', 'agent_reply', false),
+((SELECT id FROM helpdesk.tickets WHERE subject = 'Cannot access my order history' LIMIT 1), (SELECT id FROM users WHERE username = 'admin'), 'Note: This might be related to the recent permission changes. Need to check the RBAC config.', 'agent_reply', true),
+((SELECT id FROM helpdesk.tickets WHERE subject = 'Refund request for order #3' LIMIT 1), (SELECT id FROM users WHERE username = 'admin'), 'Your refund has been processed. You should see the credit within 5-7 business days.', 'agent_reply', false),
+((SELECT id FROM helpdesk.tickets WHERE subject = 'Refund request for order #3' LIMIT 1), (SELECT id FROM users WHERE username = 'testuser'), 'Thank you for the quick resolution!', 'customer_comment', false);

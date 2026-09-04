@@ -6,6 +6,7 @@ const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3002;
+const PAYMENTS_SERVICE_URL = process.env.PAYMENTS_SERVICE_URL || 'http://payments:3012';
 
 // Database
 const pool = new Pool({
@@ -373,10 +374,10 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     const tax = subtotal * 0.08; // 8% tax
     const total = subtotal + tax - discount;
 
-    // Create order
+    // Create order (pending until payment)
     const orderResult = await pool.query(
-      `INSERT INTO orders (user_id, subtotal, tax, discount, total, shipping_address, billing_address, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO orders (user_id, subtotal, tax, discount, total, shipping_address, billing_address, notes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
        RETURNING *`,
       [req.session.user.id, subtotal, tax, discount, total, shipping_address, billing_address, notes]
     );
@@ -401,19 +402,151 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     // Clear cart
     await pool.query('DELETE FROM cart_items WHERE user_id = $1', [req.session.user.id]);
 
-    // Create payment record
-    await pool.query(
-      `INSERT INTO payments (order_id, user_id, amount, method, status)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [order.id, req.session.user.id, total, 'credit_card', 'completed']
-    );
+    // Call Payments service to create a payment intent
+    try {
+      const paymentResponse = await fetch(`${PAYMENTS_SERVICE_URL}/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: total,
+          currency: 'USD',
+          order_id: order.id,
+          user_id: req.session.user.id,
+          description: 'Order payment',
+        }),
+      });
 
-    // Update order status
-    await pool.query("UPDATE orders SET status = 'confirmed' WHERE id = $1", [order.id]);
+      if (!paymentResponse.ok) {
+        const paymentError = await paymentResponse.json().catch(() => ({}));
+        await pool.query("UPDATE orders SET status = 'payment_failed' WHERE id = $1", [order.id]);
+        return res.status(502).json({
+          error: 'Payment processing failed',
+          details: paymentError.error || 'Payment service returned an error',
+        });
+      }
+
+      const paymentData = await paymentResponse.json();
+      const paymentId = paymentData.payment ? paymentData.payment.id : paymentData.id;
+
+      // Store payment record locally with the remote payment_id
+      await pool.query(
+        `INSERT INTO payments (order_id, user_id, amount, method, status, transaction_id)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [order.id, req.session.user.id, total, 'credit_card', 'completed', paymentId]
+      );
+
+      // Update order status to confirmed and store payment reference
+      await pool.query(
+        "UPDATE orders SET status = 'confirmed', payment_id = $1 WHERE id = $2",
+        [paymentId, order.id]
+      );
+
+      order.status = 'confirmed';
+      order.payment_id = paymentId;
+    } catch (fetchErr) {
+      console.error('Payments service unreachable:', fetchErr.message);
+      await pool.query("UPDATE orders SET status = 'payment_failed' WHERE id = $1", [order.id]);
+      return res.status(502).json({ error: 'Payment service is unavailable' });
+    }
 
     res.status(201).json({ order });
   } catch (err) {
     console.error('Create order error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.post('/api/orders/:id/pay', requireAuth, async (req, res) => {
+  try {
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE id = $1 AND user_id = $2',
+      [req.params.id, req.session.user.id]
+    );
+
+    if (orderResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = orderResult.rows[0];
+
+    if (order.status === 'confirmed' || order.status === 'paid') {
+      return res.status(400).json({ error: 'Order is already paid' });
+    }
+
+    const paymentResponse = await fetch(`${PAYMENTS_SERVICE_URL}/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amount: order.total,
+        currency: 'USD',
+        order_id: order.id,
+        user_id: req.session.user.id,
+        description: 'Order payment',
+      }),
+    });
+
+    if (!paymentResponse.ok) {
+      const paymentError = await paymentResponse.json().catch(() => ({}));
+      return res.status(502).json({
+        error: 'Payment processing failed',
+        details: paymentError.error || 'Payment service returned an error',
+      });
+    }
+
+    const paymentData = await paymentResponse.json();
+    const paymentId = paymentData.payment ? paymentData.payment.id : paymentData.id;
+
+    // Store payment locally
+    await pool.query(
+      `INSERT INTO payments (order_id, user_id, amount, method, status, transaction_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [order.id, req.session.user.id, order.total, 'credit_card', 'completed', paymentId]
+    );
+
+    // Update order
+    await pool.query(
+      "UPDATE orders SET status = 'paid', payment_id = $1 WHERE id = $2",
+      [paymentId, order.id]
+    );
+
+    res.json({ order: { ...order, status: 'paid', payment_id: paymentId } });
+  } catch (err) {
+    console.error('Pay order error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/orders/:id/payment', requireAuth, async (req, res) => {
+  try {
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE id = $1 AND user_id = $2',
+      [req.params.id, req.session.user.id]
+    );
+
+    if (orderResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = orderResult.rows[0];
+
+    if (!order.payment_id) {
+      return res.status(404).json({ error: 'No payment found for this order' });
+    }
+
+    const paymentResponse = await fetch(`${PAYMENTS_SERVICE_URL}/payments/${order.payment_id}`);
+
+    if (!paymentResponse.ok) {
+      const paymentError = await paymentResponse.json().catch(() => ({}));
+      return res.status(502).json({
+        error: 'Failed to retrieve payment status',
+        details: paymentError.error || 'Payment service returned an error',
+      });
+    }
+
+    const paymentData = await paymentResponse.json();
+    res.json({ payment: paymentData.payment || paymentData });
+  } catch (err) {
+    console.error('Get payment error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

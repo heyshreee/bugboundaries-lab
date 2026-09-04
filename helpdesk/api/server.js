@@ -437,9 +437,32 @@ app.post('/api/tickets/:id/messages', authRequired, async (req, res) => {
       [req.params.id, req.user.id, body, mtype, internal]
     );
 
+    const message = result.rows[0];
+
+    // Process inline attachments if provided
+    const attachments = req.body.attachments || [];
+    const createdAttachments = [];
+    for (const att of attachments) {
+      if (!att.filename || !att.data) continue;
+      try {
+        const buffer = Buffer.from(att.data, 'base64');
+        const mimetype = att.content_type || 'application/octet-stream';
+        const object = await uploadToStorage(buffer, mimetype, att.filename, req.user.id);
+        const attResult = await pool.query(
+          `INSERT INTO helpdesk.attachments (ticket_id, message_id, file_id, filename)
+           VALUES ($1, $2, $3, $4)
+           RETURNING *`,
+          [req.params.id, message.id, object.id, att.filename]
+        );
+        createdAttachments.push(attResult.rows[0]);
+      } catch (attErr) {
+        console.error('Failed to attach file:', att.filename, attErr.message);
+      }
+    }
+
     await pool.query('UPDATE helpdesk.tickets SET updated_at = NOW() WHERE id = $1', [req.params.id]);
 
-    res.status(201).json({ message: result.rows[0] });
+    res.status(201).json({ message, attachments: createdAttachments });
   } catch (err) {
     console.error('Add message error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -450,6 +473,34 @@ app.post('/api/tickets/:id/messages', authRequired, async (req, res) => {
 // Attachments (proxy to storage service)
 // ──────────────────────────────────────────────
 
+async function uploadToStorage(buffer, mimetype, originalname, userId) {
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type: mimetype }), originalname);
+  form.append('user_id', userId);
+
+  const resp = await fetch(`${STORAGE_SERVICE}/objects`, {
+    method: 'POST',
+    body: form,
+  });
+
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data.error || 'Storage upload failed');
+  }
+  return data.object;
+}
+
+async function checkTicketAccess(ticketId, user) {
+  const result = await pool.query('SELECT * FROM helpdesk.tickets WHERE id = $1', [ticketId]);
+  if (result.rows.length === 0) return { error: 'Ticket not found', status: 404 };
+  const ticket = result.rows[0];
+  if (ticket.customer_id !== user.id && !isAgent(user)) {
+    return { error: 'Access denied', status: 403 };
+  }
+  return { ticket };
+}
+
+// Legacy multipart upload (kept for backwards compatibility)
 app.post('/api/attachments', authRequired, upload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
@@ -459,49 +510,113 @@ app.post('/api/attachments', authRequired, upload.single('file'), async (req, re
     const { ticket_id, message_id } = req.body;
 
     if (ticket_id) {
-      const ticketResult = await pool.query(
-        'SELECT * FROM helpdesk.tickets WHERE id = $1',
-        [ticket_id]
-      );
-      if (ticketResult.rows.length === 0) {
-        return res.status(404).json({ error: 'Ticket not found' });
-      }
-      const ticket = ticketResult.rows[0];
-      if (ticket.customer_id !== req.user.id && !isAgent(req.user)) {
-        return res.status(403).json({ error: 'Access denied' });
-      }
+      const access = await checkTicketAccess(ticket_id, req.user);
+      if (access.error) return res.status(access.status).json({ error: access.error });
     }
 
-    // Forward to storage service as multipart
-    const form = new FormData();
-    form.append('file', new Blob([req.file.buffer], { type: req.file.mimetype }), req.file.originalname);
-    form.append('user_id', req.user.id);
+    const object = await uploadToStorage(req.file.buffer, req.file.mimetype, req.file.originalname, req.user.id);
 
-    const resp = await fetch(`${STORAGE_SERVICE}/objects`, {
-      method: 'POST',
-      body: form,
-    });
-
-    const data = await resp.json();
-
-    if (!resp.ok) {
-      return res.status(resp.status).json({ error: data.error || 'Upload failed' });
-    }
-
-    // Record attachment reference in helpdesk schema
     const result = await pool.query(
       `INSERT INTO helpdesk.attachments (ticket_id, message_id, file_id, filename)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [ticket_id || null, message_id || null, data.object.id, req.file.originalname]
+      [ticket_id || null, message_id || null, object.id, req.file.originalname]
     );
 
-    res.status(201).json({
-      attachment: result.rows[0],
-      object: data.object,
-    });
+    res.status(201).json({ attachment: result.rows[0], object });
   } catch (err) {
     console.error('Upload attachment error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Upload attachment to a specific ticket (base64 JSON)
+app.post('/api/tickets/:id/attachments', authRequired, async (req, res) => {
+  try {
+    const access = await checkTicketAccess(req.params.id, req.user);
+    if (access.error) return res.status(access.status).json({ error: access.error });
+
+    const { filename, content_type, data: base64Data } = req.body;
+
+    if (!filename || !base64Data) {
+      return res.status(400).json({ error: 'filename and data (base64) are required' });
+    }
+
+    const buffer = Buffer.from(base64Data, 'base64');
+    const mimetype = content_type || 'application/octet-stream';
+
+    const object = await uploadToStorage(buffer, mimetype, filename, req.user.id);
+
+    const result = await pool.query(
+      `INSERT INTO helpdesk.attachments (ticket_id, file_id, filename)
+       VALUES ($1, $2, $3)
+       RETURNING *`,
+      [req.params.id, object.id, filename]
+    );
+
+    res.status(201).json({ attachment: result.rows[0], object });
+  } catch (err) {
+    console.error('Upload ticket attachment error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// List attachments for a ticket
+app.get('/api/tickets/:id/attachments', authRequired, async (req, res) => {
+  try {
+    const access = await checkTicketAccess(req.params.id, req.user);
+    if (access.error) return res.status(access.status).json({ error: access.error });
+
+    const result = await pool.query(
+      `SELECT a.* FROM helpdesk.attachments a
+       WHERE a.ticket_id = $1
+       ORDER BY a.created_at ASC`,
+      [req.params.id]
+    );
+
+    res.json({ attachments: result.rows });
+  } catch (err) {
+    console.error('List attachments error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Download an attachment (proxy to storage service)
+app.get('/api/attachments/:id/download', authRequired, async (req, res) => {
+  try {
+    const attResult = await pool.query(
+      'SELECT a.*, t.customer_id FROM helpdesk.attachments a JOIN helpdesk.tickets t ON a.ticket_id = t.id WHERE a.id = $1',
+      [req.params.id]
+    );
+
+    if (attResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Attachment not found' });
+    }
+
+    const att = attResult.rows[0];
+    if (att.customer_id !== req.user.id && !isAgent(req.user)) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+
+    const resp = await fetch(`${STORAGE_SERVICE}/download/${att.file_id}`);
+    if (!resp.ok) {
+      return res.status(resp.status).json({ error: 'File not found in storage' });
+    }
+
+    res.setHeader('Content-Type', resp.headers.get('content-type') || 'application/octet-stream');
+    res.setHeader('Content-Disposition', resp.headers.get('content-disposition') || `attachment; filename="${att.filename}"`);
+
+    const reader = resp.body.getReader();
+    const pump = async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { res.end(); return; }
+        res.write(Buffer.from(value));
+      }
+    };
+    await pump();
+  } catch (err) {
+    console.error('Download attachment error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
