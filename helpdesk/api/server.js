@@ -807,16 +807,24 @@ app.get('/api/dashboard', agentRequired, async (req, res) => {
 // Static files & Frontend routes
 // ──────────────────────────────────────────────
 
-const frontendDir = path.join(__dirname, '..', 'frontend');
-const agentDir = path.join(__dirname, '..', 'agent');
+const frontendBuild = path.join(__dirname, '..', 'frontend', 'build');
+const agentBuild = path.join(__dirname, '..', 'agent', 'build');
 
 // Agent frontend under /agent/
-app.use('/agent', express.static(agentDir));
-app.get('/agent/', (req, res) => res.sendFile(path.join(agentDir, 'index.html')));
+app.use('/agent', express.static(agentBuild));
+app.get('/agent', (req, res) => res.sendFile(path.join(agentBuild, 'index.html')));
+app.get('/agent/*', (req, res) => res.sendFile(path.join(agentBuild, 'index.html')));
 
 // Customer frontend at /
-app.use(express.static(frontendDir));
-app.get('/', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
+app.use(express.static(frontendBuild));
+app.get('/', (req, res) => res.sendFile(path.join(frontendBuild, 'index.html')));
+app.get('*', (req, res, next) => {
+  // Skip API and auth routes
+  if (req.path.startsWith('/api') || req.path.startsWith('/auth') || req.path.startsWith('/health') || req.path.startsWith('/agent')) {
+    return next();
+  }
+  res.sendFile(path.join(frontendBuild, 'index.html'));
+});
 
 // ──────────────────────────────────────────────
 // Start

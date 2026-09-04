@@ -1,10 +1,13 @@
 const express = require('express');
+const path = require('path');
 const { Pool } = require('pg');
 const cors = require('cors');
 const session = require('express-session');
 
 const app = express();
 const PORT = 3021;
+
+const frontendDir = path.join(__dirname, '..', 'frontend', 'build');
 
 const pool = new Pool({
   host: 'postgres',
@@ -422,6 +425,17 @@ app.get('/api/search', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Serve React frontend
+app.use(express.static(frontendDir));
+
+// React Router catch-all — serve index.html for non-API routes
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/auth/') || req.path === '/health') {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  res.sendFile(path.join(frontendDir, 'index.html'));
 });
 
 initSchema().then(() => {

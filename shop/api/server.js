@@ -7,6 +7,7 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3002;
 const PAYMENTS_SERVICE_URL = process.env.PAYMENTS_SERVICE_URL || 'http://payments:3012';
+const IDENTITY_SERVICE = process.env.IDENTITY_SERVICE || process.env.IDENTITY_URL || 'http://identity:3001';
 
 // Database
 const pool = new Pool({
@@ -22,6 +23,7 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
+  name: 'shop.sid',
   secret: process.env.SESSION_SECRET || 'dev-secret',
   resave: false,
   saveUninitialized: false,
@@ -32,15 +34,38 @@ app.use(session({
 // Auth Middleware
 // ──────────────────────────────────────────────
 
-function requireAuth(req, res, next) {
-  if (!req.session.user) {
-    return res.status(401).json({ error: 'Authentication required' });
+// Helper: resolve current user via identity service (shared session cookie)
+async function getCurrentUser(req) {
+  const sessionCookie = req.headers.cookie;
+  if (!sessionCookie) return null;
+  try {
+    const resp = await fetch(`${IDENTITY_SERVICE}/auth/me`, {
+      method: 'GET',
+      headers: { Cookie: sessionCookie },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data.user || null;
+  } catch {
+    return null;
   }
-  next();
+}
+
+function requireAuth(req, res, next) {
+  getCurrentUser(req).then(user => {
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.session.user = user;
+    next();
+  });
 }
 
 function optionalAuth(req, res, next) {
-  next();
+  getCurrentUser(req).then(user => {
+    if (user) req.session.user = user;
+    next();
+  });
 }
 
 // ──────────────────────────────────────────────
@@ -795,17 +820,17 @@ app.get('/api/files', requireAuth, async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// Static files & Frontend routes
+// Static files & Frontend routes (React SPA)
 // ──────────────────────────────────────────────
 
-app.use('/static', express.static(path.join(__dirname, '..', 'frontend')));
+const frontendDir = path.join(__dirname, '..', 'frontend', 'build');
 
-const frontendDir = path.join(__dirname, '..', 'frontend');
+app.use(express.static(frontendDir));
 
-app.get('/login', (req, res) => res.sendFile(path.join(frontendDir, 'login.html')));
-app.get('/register', (req, res) => res.sendFile(path.join(frontendDir, 'register.html')));
-app.get('/cart', (req, res) => res.sendFile(path.join(frontendDir, 'cart.html')));
-app.get('/orders', (req, res) => res.sendFile(path.join(frontendDir, 'orders.html')));
+app.get('/login', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
+app.get('/register', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
+app.get('/cart', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
+app.get('/orders', (req, res) => res.sendFile(path.join(frontendDir, 'index.html')));
 
 app.get('*', (req, res) => {
   res.sendFile(path.join(frontendDir, 'index.html'));

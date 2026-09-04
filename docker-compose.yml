@@ -80,7 +80,9 @@ services:
   # ShopSphere API
   # ──────────────────────────────────────────────
   shop-api:
-    build: ./shop/api
+    build:
+      context: ./shop
+      dockerfile: api/Dockerfile
     container_name: bb-shop-api
     environment:
       NODE_ENV: development
@@ -106,7 +108,9 @@ services:
   # Connectly (Social)
   # ──────────────────────────────────────────────
   connectly-api:
-    build: ./connectly/api
+    build:
+      context: ./connectly
+      dockerfile: api/Dockerfile
     container_name: bb-connectly
     environment:
       NODE_ENV: development
@@ -132,7 +136,9 @@ services:
   # EduSpace (Education)
   # ──────────────────────────────────────────────
   eduspace-api:
-    build: ./eduspace/api
+    build:
+      context: ./eduspace
+      dockerfile: api/Dockerfile
     container_name: bb-eduspace
     environment:
       NODE_ENV: development

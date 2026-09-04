@@ -588,6 +588,14 @@ app.get('/api/notifications', authRequired, async (req, res) => {
   }
 });
 
+// ─── Frontend serving ──────────────────────────────────────────────
+const path = require('path');
+const frontendDir = path.join(__dirname, '..', 'frontend');
+app.use(express.static(path.join(frontendDir, 'build')));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(frontendDir, 'build', 'index.html'));
+});
+
 // ─── Schema init ────────────────────────────────────────────────────
 async function initSchema() {
   const client = await pool.connect();
