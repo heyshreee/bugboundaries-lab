@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Orders — ShopSphere</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="header">
+    <div class="container">
+      <a href="/" class="logo">ShopSphere</a>
+      <nav class="nav">
+        <a href="/">Home</a>
+        <a href="/cart">Cart</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding: 2rem 1rem;">
+    <h2>Your Orders</h2>
+    <div id="orders-content">
+      <div class="loading">Loading orders...</div>
+    </div>
+  </main>
+
+  <script>
+    async function loadOrders() {
+      const el = document.getElementById('orders-content');
+      try {
+        const res = await fetch('/api/orders', { credentials: 'include' });
+        if (!res.ok) {
+          el.innerHTML = '<p>Please <a href="/login">login</a> to view your orders.</p>';
+          return;
+        }
+        const data = await res.json();
+
+        if (data.orders.length === 0) {
+          el.innerHTML = '<p>No orders yet. <a href="/">Start shopping</a></p>';
+          return;
+        }
+
+        el.innerHTML = data.orders.map(order => `
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <strong>Order #${order.id.substring(0, 8)}</strong>
+                <span style="margin-left:1rem;padding:0.25rem 0.5rem;border-radius:4px;font-size:0.8rem;
+                  background:${order.status === 'confirmed' ? '#dcfce7' : '#fef3c7'};
+                  color:${order.status === 'confirmed' ? '#166534' : '#92400e'};">
+                  ${order.status}
+                </span>
+              </div>
+              <div style="font-size:0.875rem;color:#64748b;">
+                ${new Date(order.created_at).toLocaleDateString()}
+              </div>
+            </div>
+            <div style="margin-top:0.75rem;font-size:0.875rem;color:#64748b;">
+              ${order.item_count} item(s) · Total: <strong>$${parseFloat(order.total).toFixed(2)}</strong>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        el.innerHTML = '<p>Failed to load orders.</p>';
+      }
+    }
+
+    loadOrders();
+  </script>
+</body>
+</html>

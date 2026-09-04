@@ -1,0 +1,156 @@
+services:
+  # ──────────────────────────────────────────────
+  # Database
+  # ──────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: bb-postgres
+    environment:
+      POSTGRES_DB: bugboundaries
+      POSTGRES_USER: bbadmin
+      POSTGRES_PASSWORD: bbadmin_secret_2024
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - labnet
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bbadmin -d bugboundaries"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ──────────────────────────────────────────────
+  # Nginx Gateway
+  # ──────────────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: bb-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./portal/static:/usr/share/portal:ro
+      - ./shop/frontend:/usr/share/shop:ro
+      - ./research/static:/usr/share/research:ro
+      - ./admin/static:/usr/share/admin:ro
+    depends_on:
+      - identity
+      - shop-api
+      - portal
+      - research
+      - admin
+      - lab-engine
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # Identity Service
+  # ──────────────────────────────────────────────
+  identity:
+    build: ./identity
+    container_name: bb-identity
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: bugboundaries
+      DB_USER: bbadmin
+      DB_PASSWORD: bbadmin_secret_2024
+      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # ShopSphere API
+  # ──────────────────────────────────────────────
+  shop-api:
+    build: ./shop/api
+    container_name: bb-shop-api
+    environment:
+      NODE_ENV: development
+      PORT: 3002
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: bugboundaries
+      DB_USER: bbadmin
+      DB_PASSWORD: bbadmin_secret_2024
+      IDENTITY_URL: http://identity:3001
+      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity:
+        condition: service_started
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # Portal (Landing Page)
+  # ──────────────────────────────────────────────
+  portal:
+    build: ./portal
+    container_name: bb-portal
+    environment:
+      NODE_ENV: development
+      PORT: 3004
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # Research Workspace (Stub)
+  # ──────────────────────────────────────────────
+  research:
+    build: ./research
+    container_name: bb-research
+    environment:
+      NODE_ENV: development
+      PORT: 3005
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # Admin Console (Stub)
+  # ──────────────────────────────────────────────
+  admin:
+    build: ./admin
+    container_name: bb-admin
+    environment:
+      NODE_ENV: development
+      PORT: 3006
+    networks:
+      - labnet
+
+  # ──────────────────────────────────────────────
+  # Lab Engine (Event Collector)
+  # ──────────────────────────────────────────────
+  lab-engine:
+    build: ./lab-engine
+    container_name: bb-lab-engine
+    environment:
+      NODE_ENV: development
+      PORT: 3007
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: bugboundaries
+      DB_USER: bbadmin
+      DB_PASSWORD: bbadmin_secret_2024
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - labnet
+
+volumes:
+  pgdata:
+
+networks:
+  labnet:
+    driver: bridge

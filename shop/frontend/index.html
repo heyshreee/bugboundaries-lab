@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ShopSphere — TechHaven Store</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="header">
+    <div class="container">
+      <a href="/" class="logo">ShopSphere</a>
+      <nav class="nav">
+        <a href="/?category=electronics">Electronics</a>
+        <a href="/?category=software">Software</a>
+        <a href="/?category=services">Services</a>
+      </nav>
+      <div class="header-actions">
+        <a href="/cart" class="btn btn-outline" id="cart-link">Cart (<span id="cart-count">0</span>)</a>
+        <div id="auth-buttons">
+          <a href="/login" class="btn btn-outline">Login</a>
+          <a href="/register" class="btn btn-primary">Register</a>
+        </div>
+        <div id="user-menu" style="display:none;">
+          <span id="user-display"></span>
+          <a href="/orders" class="btn btn-outline">Orders</a>
+          <button onclick="logout()" class="btn btn-outline">Logout</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="app">
+    <div class="hero">
+      <h1>Welcome to ShopSphere</h1>
+      <p>Your one-stop shop for tech products, software, and services.</p>
+    </div>
+
+    <section class="products-section">
+      <h2>Featured Products</h2>
+      <div class="filters">
+        <input type="text" id="search" placeholder="Search products..." class="search-input">
+        <select id="sort" class="sort-select">
+          <option value="">Featured</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+          <option value="newest">Newest</option>
+        </select>
+      </div>
+      <div class="product-grid" id="product-grid">
+        <div class="loading">Loading products...</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <p>BugBoundaries Lab — ShopSphere v0.1</p>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
