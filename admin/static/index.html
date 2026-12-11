@@ -33,6 +33,14 @@
         <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M2 5a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H4a2 2 0 01-2-2V5zm14 1a1 1 0 11-2 0 1 1 0 012 0zM2 13a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H4a2 2 0 01-2-2v-2zm14 1a1 1 0 11-2 0 1 1 0 012 0z" clip-rule="evenodd"/></svg>
         Services
       </a>
+      <a href="#" class="nav-item" data-view="config">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path d="M7 2a1 1 0 00-1 1v1H4a1 1 0 00-1 1v2a1 1 0 001 1h1v1a1 1 0 001 1h1a1 1 0 001-1V6h1a1 1 0 001-1V3a1 1 0 00-1-1H4zM4 7a1 1 0 011-1h1a1 1 0 011 1v1a1 1 0 01-1 1H5a1 1 0 01-1-1V7zM9 7a1 1 0 001-1v-1a1 1 0 00-1-1H5a1 1 0 00-1 1v1a1 1 0 001 1zM9 9a1 1 0 001-1v2a1 1 0 011 1h1a1 1 0 001-1v-2a1 1 0 00-1-1H9z"/></svg>
+        Configuration
+      </a>
+      <a href="#" class="nav-item" data-view="diagnostics">
+        <svg viewBox="0 0 20 20" fill="currentColor"><path d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 001-1v-3a1 1 0 00-1-1H9z"/></svg>
+        Diagnostics
+      </a>
     </nav>
     <div class="sidebar-footer">
       <div class="auto-refresh-indicator" id="refreshIndicator">
@@ -186,6 +194,39 @@
         </div>
       </div>
       <div class="services-grid" id="services-grid">
+      </div>
+    </section>
+
+    <!-- Configuration View -->
+    <section class="view" id="view-config">
+      <div class="view-header">
+        <h2>Lab Configuration</h2>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Setting</th><th>Value</th></tr>
+          </thead>
+          <tbody id="config-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Diagnostics View -->
+    <section class="view" id="view-diagnostics">
+      <div class="view-header">
+        <h2>System Diagnostics</h2>
+        <div class="view-controls">
+          <button class="btn btn-sm" id="refresh-diagnostics">Refresh</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Check</th><th>Status</th><th>Detail</th></tr>
+          </thead>
+          <tbody id="diagnostics-body"></tbody>
+        </table>
       </div>
     </section>
   </main>

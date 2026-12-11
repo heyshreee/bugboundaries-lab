@@ -3,6 +3,7 @@ const path = require('path');
 const { Pool } = require('pg');
 const cors = require('cors');
 const session = require('express-session');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = 3021;
@@ -10,25 +11,103 @@ const PORT = 3021;
 const frontendDir = path.join(__dirname, '..', 'frontend', 'build');
 
 const pool = new Pool({
-  host: 'postgres',
-  port: 5432,
-  database: 'bugboundaries',
-  user: 'bbadmin',
-  password: 'bbadmin_secret_2024',
+  host: process.env.DB_HOST || 'postgres',
+  port: parseInt(process.env.DB_PORT || '5432', 10),
+  database: process.env.DB_NAME || 'bugboundaries',
+  user: process.env.DB_USER || 'bbadmin',
+  password: process.env.DB_PASSWORD,
   max: 20,
   idleTimeoutMillis: 30000,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(session({
-  secret: 'eduspace-session-secret-2024',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
-  cookie: { secure: false, httpOnly: true, maxAge: 24 * 60 * 60 * 1000 }
+  cookie: {
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000,
+  },
 }));
 
-const IDENTITY_SERVICE = 'http://identity:3001';
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/auth/', rateLimiter(60 * 1000, 20)); // stricter on auth endpoints
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging) {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
+
+const IDENTITY_SERVICE = process.env.IDENTITY_SERVICE || process.env.IDENTITY_URL || 'http://identity:3001';
 
 const requireAuth = (req, res, next) => {
   if (!req.session.userId) {
@@ -125,7 +204,7 @@ app.get('/health', async (req, res) => {
     await pool.query('SELECT 1');
     res.json({ status: 'healthy', service: 'eduspace', version: '0.2.0' });
   } catch (err) {
-    res.status(503).json({ status: 'unhealthy', error: err.message });
+    res.status(503).json({ status: 'unhealthy', error: 'service unavailable' });
   }
 });
 
@@ -206,7 +285,7 @@ app.get('/api/courses', async (req, res) => {
     const result = await querySchema(text, params);
     res.json({ courses: result.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -221,7 +300,7 @@ app.post('/api/courses', requireAuth, requireRole('teacher', 'admin'), async (re
     );
     res.status(201).json({ course: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -229,10 +308,10 @@ app.get('/api/courses/:id', async (req, res) => {
   try {
     const result = await querySchema('SELECT * FROM courses WHERE id = $1', [parseInt(req.params.id)]);
     if (!result.rows.length) return res.status(404).json({ error: 'Course not found' });
-    const enrollCount = await querySchema('SELECT COUNT(*) FROM enrollments WHERE course_id = $1 AND status = $1', [parseInt(req.params.id), 'active']);
+    const enrollCount = await querySchema('SELECT COUNT(*) FROM enrollments WHERE course_id = $1 AND status = $2', [parseInt(req.params.id), 'active']);
     res.json({ course: result.rows[0], enrollment_count: parseInt(enrollCount.rows[0].count) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -249,7 +328,7 @@ app.put('/api/courses/:id', requireAuth, requireRole('teacher', 'admin'), async 
     if (!result.rows.length) return res.status(404).json({ error: 'Course not found or not authorized' });
     res.json({ course: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -262,7 +341,7 @@ app.get('/api/courses/:id/enrollments', requireAuth, async (req, res) => {
     );
     res.json({ enrollments: result.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -283,7 +362,7 @@ app.post('/api/courses/:id/enroll', requireAuth, requireRole('student'), async (
     );
     res.status(201).json({ enrollment: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -296,7 +375,7 @@ app.get('/api/courses/:id/assignments', async (req, res) => {
     );
     res.json({ assignments: result.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -310,7 +389,7 @@ app.post('/api/courses/:id/assignments', requireAuth, requireRole('teacher', 'ad
     );
     res.status(201).json({ assignment: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -320,7 +399,7 @@ app.get('/api/assignments/:id', async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: 'Assignment not found' });
     res.json({ assignment: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -334,7 +413,7 @@ app.post('/api/assignments/:id/submit', requireAuth, requireRole('student'), asy
     );
     res.status(201).json({ submission: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -346,7 +425,7 @@ app.get('/api/assignments/:id/submissions', requireAuth, requireRole('teacher', 
     );
     res.json({ submissions: result.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -372,7 +451,7 @@ app.post('/api/submissions/:id/grade', requireAuth, requireRole('teacher', 'admi
     }
     res.json({ message: 'Submission graded' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -388,7 +467,7 @@ app.get('/api/grades', requireAuth, async (req, res) => {
     );
     res.json({ grades: result.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -423,7 +502,7 @@ app.get('/api/search', async (req, res) => {
     } catch (_) {}
     res.json({ courses: courses.rows, users });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 

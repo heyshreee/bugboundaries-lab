@@ -1,52 +1,165 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'bb-research';
+  const API_BASE = '';
   const COLUMNS = {
     assets: ['asset', 'type', 'status', 'discovered_at', 'notes'],
     endpoints: ['method', 'path', 'parameters', 'auth_required', 'response_type', 'notes'],
-    findings: ['title', 'severity', 'category', 'endpoint', 'status', 'evidence']
+    findings: ['title', 'severity', 'category', 'endpoint', 'status', 'evidence'],
   };
 
   let state = {
     assets: [],
     endpoints: [],
     findings: [],
-    notes: ''
+    notes: '',
   };
 
   let editingCtx = null;
+  let csrfToken = null;
 
-  // ── Storage ──────────────────────────────────────────────────────
-  function load() {
+  // ── API ──────────────────────────────────────────────────────
+  async function apiRequest(path, options = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    };
+    // CSRF token for state-changing requests
+    const method = (options.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && csrfToken) {
+      headers['X-CSRF-Token'] = csrfToken;
+    }
+
+    const res = await fetch(`${API_BASE}${path}`, {
+      credentials: 'include',
+      headers,
+      ...options,
+    });
+
+    if (res.status === 401) {
+      throw new Error('AUTH_REQUIRED');
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    if (res.status === 204) return null;
+    return await res.json();
+  }
+
+  async function fetchCsrfToken() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) state = { ...state, ...JSON.parse(raw) };
-    } catch (e) { console.warn('Failed to load state', e); }
+      const data = await apiRequest('/api/research/csrf-token', { method: 'GET' });
+      // research server exposes /api/research/csrf-token? No — it exposes /csrf-token.
+    } catch (e) {}
+    // Fallback: the session-services expose /csrf-token at root.
+    try {
+      const data = await apiRequest('/csrf-token');
+      csrfToken = data && data.csrfToken ? data.csrfToken : null;
+    } catch (e) {
+      csrfToken = null;
+    }
   }
 
-  function save() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  // ── Storage (API-backed) ─────────────────────────────────────
+  async function load() {
+    try {
+      const [assets, endpoints, findings, notes] = await Promise.all([
+        apiRequest('/api/research/assets'),
+        apiRequest('/api/research/endpoints'),
+        apiRequest('/api/research/findings'),
+        apiRequest('/api/research/notes'),
+      ]);
+      state.assets = (assets && assets.rows) || [];
+      state.endpoints = (endpoints && endpoints.rows) || [];
+      state.findings = (findings && findings.rows) || [];
+      state.notes = (notes && notes.content !== undefined) ? notes.content : '';
+    } catch (e) {
+      if (e.message === 'AUTH_REQUIRED') {
+        showAuthNeeded();
+      } else {
+        console.warn('Failed to load research state', e);
+      }
+    }
   }
 
-  // ── Toast ────────────────────────────────────────────────────────
+  function showAuthNeeded() {
+    document.querySelectorAll('.panel').forEach((p) => (p.style.display = 'none'));
+    const main = document.querySelector('main');
+    const existing = document.getElementById('auth-needed');
+    if (!existing) {
+      const div = document.createElement('div');
+      div.id = 'auth-needed';
+      div.className = 'empty-state';
+      div.style.textAlign = 'center';
+      div.innerHTML = `
+        <h2>Research Workspace</h2>
+        <p>You must be signed in to use the Research Workspace.</p>
+        <p>Log in at <a href="http://identity.lab.local" target="_blank">identity.lab.local</a>, then refresh this page.</p>
+      `;
+      main.appendChild(div);
+    }
+  }
+
+  async function persist(tab, row) {
+    const data = await apiRequest(`/api/research/${tab}`, {
+      method: 'POST',
+      body: JSON.stringify(row),
+    });
+    return data && data.row ? data.row : null;
+  }
+
+  async function updateRow(tab, id, changes) {
+    await apiRequest(`/api/research/${tab}/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(changes),
+    });
+  }
+
+  async function removeRow(tab, id) {
+    await apiRequest(`/api/research/${tab}/${id}`, { method: 'DELETE' });
+  }
+
+  async function saveNotes() {
+    const area = document.getElementById('notes-area');
+    await apiRequest('/api/research/notes', {
+      method: 'PUT',
+      body: JSON.stringify({ content: area.value }),
+    });
+    document.getElementById('notes-status').textContent = 'Saved';
+  }
+
+  async function loadNotes() {
+    const area = document.getElementById('notes-area');
+    area.value = state.notes || '';
+    area.addEventListener('input', () => {
+      state.notes = area.value;
+      saveNotes();
+    });
+  }
+
+  // ── Toast ────────────────────────────────────────────────────
   function toast(msg) {
     const el = document.createElement('div');
     el.className = 'toast';
     el.textContent = msg;
     document.body.appendChild(el);
-    setTimeout(() => { el.classList.add('fade-out'); }, 1800);
+    setTimeout(() => el.classList.add('fade-out'), 1800);
     setTimeout(() => el.remove(), 2200);
   }
 
-  // ── Tab switching ────────────────────────────────────────────────
+  // ── Tab switching ────────────────────────────────────────────
   window.switchTab = function (name) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('hidden', p.id !== 'panel-' + name));
+    document.querySelectorAll('.tab').forEach((t) =>
+      t.classList.toggle('active', t.dataset.tab === name)
+    );
+    document.querySelectorAll('.panel').forEach((p) =>
+      p.classList.toggle('hidden', p.id !== 'panel-' + name)
+    );
     if (name === 'notes') renderNotesPreview();
   };
 
-  // ── Render tables ────────────────────────────────────────────────
+  // ── Render tables ────────────────────────────────────────────
   function renderTable(tab) {
     const tbody = document.querySelector(`#table-${tab} tbody`);
     const empty = document.getElementById(`empty-${tab}`);
@@ -54,14 +167,16 @@
     tbody.innerHTML = '';
     empty.classList.toggle('hidden', rows.length > 0);
 
-    rows.forEach((row, idx) => {
+    rows.forEach((row) => {
       const tr = document.createElement('tr');
       const cols = COLUMNS[tab];
 
-      cols.forEach(col => {
+      cols.forEach((col) => {
         const td = document.createElement('td');
         if (col === 'discovered_at') {
-          td.textContent = row[col] ? new Date(row[col]).toLocaleString() : '—';
+          td.textContent = row[col]
+            ? new Date(row[col]).toLocaleString()
+            : '—';
         } else if (col === 'severity') {
           td.innerHTML = `<span class="badge-sev ${esc(row[col])}">${esc(row[col])}</span>`;
         } else if (col === 'status' && tab === 'findings') {
@@ -82,52 +197,69 @@
       const tdAct = document.createElement('td');
       tdAct.innerHTML = `
         <div class="cell-actions">
-          <button class="btn-xs" onclick="editRow('${tab}',${idx})">Edit</button>
-          <button class="btn-xs del" onclick="deleteRow('${tab}',${idx})">Del</button>
+          <button class="btn-xs" onclick="editRow('${tab}', '${escId(row.id)}')">Edit</button>
+          <button class="btn-xs del" onclick="deleteRow('${tab}', '${escId(row.id)}')">Del</button>
         </div>`;
-      tr.appendChild(tdAct);
+      tr.appendChild(td);
       tbody.appendChild(tr);
     });
   }
 
-  function esc(s) { return String(s || '').replace(/[^a-zA-Z0-9_-]/g, ''); }
+  function escId(id) {
+    return String(id).replace(/'/g, "\\'");
+  }
 
-  // ── Add row ──────────────────────────────────────────────────────
-  window.addRow = function (tab, event) {
+  function esc(s) {
+    return String(s || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  }
+
+  // ── Add row ──────────────────────────────────────────────────
+  window.addRow = async function (tab, event) {
     event.preventDefault();
     const form = event.target;
     const row = {};
-    COLUMNS[tab].forEach(col => {
+    COLUMNS[tab].forEach((col) => {
       row[col] = form.elements[col] ? form.elements[col].value.trim() : '';
     });
     if (tab === 'assets') row.discovered_at = new Date().toISOString();
-    state[tab].push(row);
-    save();
-    renderTable(tab);
-    form.reset();
-    toast(`Added to ${tab}`);
+
+    try {
+      const created = await persist(tab, row);
+      if (created) {
+        state[tab].push(created);
+        renderTable(tab);
+        form.reset();
+        toast(`Added to ${tab}`);
+      }
+    } catch (e) {
+      alert('Failed to save: ' + e.message);
+    }
   };
 
-  // ── Delete row ───────────────────────────────────────────────────
-  window.deleteRow = function (tab, idx) {
+  // ── Delete row ───────────────────────────────────────────────
+  window.deleteRow = async function (tab, id) {
     if (!confirm('Delete this row?')) return;
-    state[tab].splice(idx, 1);
-    save();
-    renderTable(tab);
-    toast('Deleted');
+    try {
+      await removeRow(tab, id);
+      state[tab] = state[tab].filter((r) => String(r.id) !== id);
+      renderTable(tab);
+      toast('Deleted');
+    } catch (e) {
+      alert('Failed to delete: ' + e.message);
+    }
   };
 
-  // ── Edit row ─────────────────────────────────────────────────────
-  window.editRow = function (tab, idx) {
-    editingCtx = { tab, idx };
-    const row = state[tab][idx];
-    const cols = COLUMNS[tab];
+  // ── Edit row ─────────────────────────────────────────────────
+  window.editRow = function (tab, id) {
+    const row = state[tab].find((r) => String(r.id) === id);
+    if (!row) return;
+    editingCtx = { tab, id };
     const body = document.getElementById('modalBody');
     body.innerHTML = '';
 
-    cols.forEach(col => {
+    COLUMNS[tab].forEach((col) => {
       const lbl = document.createElement('label');
-      lbl.textContent = col.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      lbl.textContent = col.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       body.appendChild(lbl);
 
       if (col === 'type') {
@@ -139,7 +271,11 @@
       } else if (col === 'severity') {
         body.appendChild(makeSelect(col, row[col], ['Critical', 'High', 'Medium', 'Low', 'Info']));
       } else if (col === 'category') {
-        body.appendChild(makeSelect(col, row[col], ['XSS', 'SSRF', 'IDOR', 'SQLi', 'CSRF', 'Auth Bypass', 'RCE', 'Info Disclosure', 'Business Logic', 'Other']));
+        body.appendChild(
+          makeSelect(col, row[col], [
+            'XSS', 'SSRF', 'IDOR', 'SQLi', 'CSRF', 'Auth Bypass', 'RCE', 'Info Disclosure', 'Business Logic', 'Other',
+          ])
+        );
       } else if (col === 'method') {
         body.appendChild(makeSelect(col, row[col], ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']));
       } else if (col === 'auth_required') {
@@ -159,7 +295,7 @@
   function makeSelect(name, value, opts) {
     const sel = document.createElement('select');
     sel.name = name;
-    opts.forEach(o => {
+    opts.forEach((o) => {
       const option = document.createElement('option');
       option.value = o;
       option.textContent = o.charAt(0).toUpperCase() + o.slice(1);
@@ -174,91 +310,128 @@
     editingCtx = null;
   };
 
-  window.saveModal = function () {
+  window.saveModal = async function () {
     if (!editingCtx) return;
-    const { tab, idx } = editingCtx;
+    const { tab, id } = editingCtx;
     const body = document.getElementById('modalBody');
     const inputs = body.querySelectorAll('input, select');
-    inputs.forEach(inp => { state[tab][idx][inp.name] = inp.value; });
-    save();
-    renderTable(tab);
-    closeModal();
-    toast('Row updated');
+    const changes = {};
+    inputs.forEach((inp) => {
+      changes[inp.name] = inp.value;
+    });
+    try {
+      await updateRow(tab, id, changes);
+      const idx = state[tab].findIndex((r) => String(r.id) === id);
+      if (idx !== -1) {
+        state[tab][idx] = { ...state[tab][idx], ...changes };
+      }
+      renderTable(tab);
+      closeModal();
+      toast('Row updated');
+    } catch (e) {
+      alert('Failed to update: ' + e.message);
+    }
   };
 
-  // ── Export / Import per tab ───────────────────────────────────────
-  window.exportTab = function (tab) {
-    downloadJson(state[tab], `bb-research-${tab}.json`);
+  // ── Export / Import per tab ──────────────────────────────────
+  window.exportTab = async function (tab) {
+    try {
+      const data = await apiRequest(`/api/research/${tab}`);
+      const blob = new Blob([JSON.stringify(data && data.rows ? data.rows : [], null, 2)], {
+        type: 'application/json',
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `bb-research-${tab}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast(`Exported ${tab}`);
+    } catch (e) {
+      alert('Export failed: ' + e.message);
+    }
   };
 
-  window.importTab = function (event, tab) {
+  window.importTab = async function (event, tab) {
     const file = event.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = e => {
+    reader.onload = async (e) => {
       try {
         const data = JSON.parse(e.target.result);
         if (!Array.isArray(data)) throw new Error('Expected array');
-        state[tab] = data;
-        save();
+        for (const row of data) {
+          await persist(tab, row);
+        }
+        await load();
         renderTable(tab);
         toast(`Imported ${data.length} rows to ${tab}`);
-      } catch (err) { alert('Invalid JSON: ' + err.message); }
+      } catch (err) {
+        alert('Invalid JSON: ' + err.message);
+      }
     };
     reader.readAsText(file);
     event.target.value = '';
   };
 
-  // ── Export / Import All ──────────────────────────────────────────
-  window.exportAll = function () {
-    downloadJson(state, 'bb-research-all.json');
+  // ── Export / Import All ──────────────────────────────────────
+  window.exportAll = async function () {
+    try {
+      const data = await apiRequest('/api/research/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'bb-research-all.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('Exported all data');
+    } catch (e) {
+      alert('Export failed: ' + e.message);
+    }
   };
 
-  window.importAll = function (event) {
+  window.importAll = async function (event) {
     const file = event.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = e => {
+    reader.onload = async (e) => {
       try {
         const data = JSON.parse(e.target.result);
-        state = { ...state, ...data };
-        save();
+        await apiRequest('/api/research/import', {
+          method: 'POST',
+          body: JSON.stringify(data),
+        });
+        await load();
         renderAll();
         toast('Imported all data');
-      } catch (err) { alert('Invalid JSON: ' + err.message); }
+      } catch (err) {
+        alert('Invalid JSON: ' + err.message);
+      }
     };
     reader.readAsText(file);
     event.target.value = '';
   };
 
-  function downloadJson(obj, filename) {
-    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    toast('Exported ' + filename);
-  }
-
-  // ── Notes ────────────────────────────────────────────────────────
-  function loadNotes() {
-    const area = document.getElementById('notes-area');
-    area.value = state.notes || '';
-    area.addEventListener('input', () => {
-      state.notes = area.value;
-      save();
-      document.getElementById('notes-status').textContent = 'Saved to localStorage';
-    });
-  }
-
+  // ── Notes ────────────────────────────────────────────────────
   window.renderNotesPreview = function () {
     const md = document.getElementById('notes-area').value;
     document.getElementById('notes-preview').innerHTML = simpleMarkdown(md);
   };
 
-  window.exportNotes = function () {
-    downloadJson({ notes: state.notes }, 'bb-research-notes.json');
+  window.exportNotes = async function () {
+    try {
+      const data = await apiRequest('/api/research/notes');
+      const blob = new Blob([JSON.stringify({ notes: data && data.content ? data.content : '' }, null, 2)], {
+        type: 'application/json',
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'bb-research-notes.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('Exported notes.json');
+    } catch (e) {
+      alert('Export failed: ' + e.message);
+    }
   };
 
   window.downloadNotesMd = function () {
@@ -271,79 +444,78 @@
     toast('Exported notes.md');
   };
 
-  window.importNotes = function (event) {
+  window.importNotes = async function (event) {
     const file = event.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = e => {
+    reader.onload = async (e) => {
       try {
         const data = JSON.parse(e.target.result);
+        await saveNotes();
         state.notes = data.notes || '';
-        save();
         loadNotes();
+        renderNotesPreview();
         toast('Notes imported');
-      } catch (err) { alert('Invalid JSON: ' + err.message); }
+      } catch (err) {
+        alert('Invalid JSON: ' + err.message);
+      }
     };
     reader.readAsText(file);
     event.target.value = '';
   };
 
-  // ── Simple Markdown renderer ─────────────────────────────────────
+  // ── Simple Markdown renderer ─────────────────────────────────
   function simpleMarkdown(md) {
     if (!md) return '<p style="color:var(--text-muted)">Nothing to preview yet.</p>';
     let html = md
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      // code blocks
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
       .replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code.trim()}</code></pre>`)
-      // inline code
       .replace(/`([^`]+)`/g, '<code>$1</code>')
-      // headings
       .replace(/^##### (.+)$/gm, '<h5>$1</h5>')
       .replace(/^#### (.+)$/gm, '<h4>$1</h4>')
       .replace(/^### (.+)$/gm, '<h3>$1</h3>')
       .replace(/^## (.+)$/gm, '<h2>$1</h2>')
       .replace(/^# (.+)$/gm, '<h1>$1</h1>')
-      // bold / italic
       .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
-      // blockquote
       .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
-      // links
       .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
-      // images
       .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2" style="max-width:100%">')
-      // hr
       .replace(/^---+$/gm, '<hr>')
-      // unordered lists
       .replace(/^[\-\*] (.+)$/gm, '<li>$1</li>')
-      // paragraphs (double newline)
       .replace(/\n\n/g, '</p><p>')
-      // single newlines to <br> inside paragraphs
       .replace(/\n/g, '<br>');
-
-    // wrap <li> groups
-    html = html.replace(/(<li>.*?<\/li>(?:<br>)?)+/g, m => '<ul>' + m.replace(/<br>/g, '') + '</ul>');
-
+    html = html.replace(/(<li>.*?<\/li>(?:<br>)?)+/g, (m) => '<ul>' + m.replace(/<br>/g, '') + '</ul>');
     return '<p>' + html + '</p>';
   }
 
-  // ── Render all ───────────────────────────────────────────────────
+  // ── Render all ───────────────────────────────────────────────
   function renderAll() {
     ['assets', 'endpoints', 'findings'].forEach(renderTable);
     loadNotes();
     renderNotesPreview();
   }
 
-  // ── Init ─────────────────────────────────────────────────────────
-  load();
-  renderAll();
+  // ── Init ─────────────────────────────────────────────────────
+  async function init() {
+    await fetchCsrfToken();
+    await load();
+    renderAll();
 
-  // keyboard shortcut: Escape closes modal
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
-  // click overlay to close
-  document.getElementById('editModal').addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeModal();
-  });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeModal();
+    });
+    document.getElementById('editModal').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+  }
 
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })();

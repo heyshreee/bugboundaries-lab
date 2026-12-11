@@ -3,6 +3,7 @@ const session = require('express-session');
 const { Pool } = require('pg');
 const cors = require('cors');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -15,20 +16,98 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
 // Middleware
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
   name: 'shop.sid',
-  secret: process.env.SESSION_SECRET || 'dev-secret',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, secure: false, maxAge: 24 * 60 * 60 * 1000, sameSite: 'lax' },
+  cookie: {
+    httpOnly: true,
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000,
+  },
 }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/auth/', rateLimiter(60 * 1000, 20)); // stricter on auth endpoints
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging) {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
 
 // ──────────────────────────────────────────────
 // Auth Middleware
@@ -375,24 +454,34 @@ app.post('/api/orders', requireAuth, async (req, res) => {
 
     let discount = 0;
     if (coupon_code) {
-      const couponResult = await pool.query(
-        `SELECT * FROM coupons WHERE code = $1 AND is_active = true
-         AND (expires_at IS NULL OR expires_at > NOW())
-         AND (max_uses IS NULL OR used_count < max_uses)`,
-        [coupon_code]
-      );
+      // Atomically reserve the coupon to prevent race-condition double-use.
+      await pool.query('BEGIN');
+      try {
+        const couponResult = await pool.query(
+          `SELECT * FROM coupons WHERE code = $1 AND is_active = true
+           AND (expires_at IS NULL OR expires_at > NOW())
+           AND (max_uses IS NULL OR used_count < max_uses)
+           FOR UPDATE`,
+          [coupon_code]
+        );
 
-      if (couponResult.rows.length > 0) {
-        const coupon = couponResult.rows[0];
-        if (!coupon.min_order_amount || subtotal >= coupon.min_order_amount) {
-          if (coupon.discount_type === 'percentage') {
-            discount = subtotal * (coupon.discount_value / 100);
-          } else {
-            discount = coupon.discount_value;
+        if (couponResult.rows.length > 0) {
+          const coupon = couponResult.rows[0];
+          if (!coupon.min_order_amount || subtotal >= coupon.min_order_amount) {
+            if (coupon.discount_type === 'percentage') {
+              discount = subtotal * (coupon.discount_value / 100);
+            } else {
+              discount = coupon.discount_value;
+            }
+            // Update used count inside the same transaction.
+            await pool.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
           }
-          // Update used count
-          await pool.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
         }
+
+        await pool.query('COMMIT');
+      } catch (err) {
+        await pool.query('ROLLBACK');
+        throw err;
       }
     }
 

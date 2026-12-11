@@ -4,6 +4,7 @@ const multer = require('multer');
 const { Pool } = require('pg');
 const cors = require('cors');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3022;
@@ -17,27 +18,100 @@ const pool = new Pool({
   port: parseInt(process.env.DB_PORT || '5432'),
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
   max: 20,
   idleTimeoutMillis: 30000,
 });
 
 // Middleware
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
   name: 'helpdesk.sid',
-  secret: process.env.SESSION_SECRET || 'helpdesk_secret_change_in_production',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    secure: false,
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
     maxAge: 24 * 60 * 60 * 1000,
     sameSite: 'lax',
   },
 }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/auth/', rateLimiter(60 * 1000, 20)); // stricter on auth endpoints
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging) {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
 
 // Attachment upload middleware (memory storage, forwarded to storage service)
 const upload = multer({
@@ -128,7 +202,7 @@ app.post('/auth/register', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -145,7 +219,7 @@ app.post('/auth/login', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -162,7 +236,7 @@ app.post('/auth/logout', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -176,7 +250,7 @@ app.get('/auth/me', async (req, res) => {
     const data = await resp.json();
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -447,7 +521,13 @@ app.post('/api/tickets/:id/messages', authRequired, async (req, res) => {
       try {
         const buffer = Buffer.from(att.data, 'base64');
         const mimetype = att.content_type || 'application/octet-stream';
-        const object = await uploadToStorage(buffer, mimetype, att.filename, req.user.id);
+        const object = await uploadToStorage(
+          buffer,
+          mimetype,
+          att.filename,
+          req.user.id,
+          req.headers.cookie
+        );
         const attResult = await pool.query(
           `INSERT INTO helpdesk.attachments (ticket_id, message_id, file_id, filename)
            VALUES ($1, $2, $3, $4)
@@ -473,13 +553,15 @@ app.post('/api/tickets/:id/messages', authRequired, async (req, res) => {
 // Attachments (proxy to storage service)
 // ──────────────────────────────────────────────
 
-async function uploadToStorage(buffer, mimetype, originalname, userId) {
+async function uploadToStorage(buffer, mimetype, originalname, userId, cookie) {
   const form = new FormData();
   form.append('file', new Blob([buffer], { type: mimetype }), originalname);
-  form.append('user_id', userId);
 
   const resp = await fetch(`${STORAGE_SERVICE}/objects`, {
     method: 'POST',
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
     body: form,
   });
 
@@ -514,7 +596,13 @@ app.post('/api/attachments', authRequired, upload.single('file'), async (req, re
       if (access.error) return res.status(access.status).json({ error: access.error });
     }
 
-    const object = await uploadToStorage(req.file.buffer, req.file.mimetype, req.file.originalname, req.user.id);
+    const object = await uploadToStorage(
+      req.file.buffer,
+      req.file.mimetype,
+      req.file.originalname,
+      req.user.id,
+      req.headers.cookie
+    );
 
     const result = await pool.query(
       `INSERT INTO helpdesk.attachments (ticket_id, message_id, file_id, filename)
@@ -545,7 +633,13 @@ app.post('/api/tickets/:id/attachments', authRequired, async (req, res) => {
     const buffer = Buffer.from(base64Data, 'base64');
     const mimetype = content_type || 'application/octet-stream';
 
-    const object = await uploadToStorage(buffer, mimetype, filename, req.user.id);
+    const object = await uploadToStorage(
+      buffer,
+      mimetype,
+      filename,
+      req.user.id,
+      req.headers.cookie
+    );
 
     const result = await pool.query(
       `INSERT INTO helpdesk.attachments (ticket_id, file_id, filename)

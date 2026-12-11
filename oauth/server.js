@@ -13,23 +13,97 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    secure: false,
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
     maxAge: 24 * 60 * 60 * 1000,
     sameSite: 'lax',
   },
 }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/authorize', rateLimiter(60 * 1000, 15));
+app.use('/token', rateLimiter(60 * 1000, 15));
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging) {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
 
 // ──────────────────────────────────────────────
 // Middleware
@@ -40,6 +114,36 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   next();
+}
+
+async function getClient(clientId) {
+  const result = await pool.query(
+    'SELECT * FROM oauth.oauth_clients WHERE client_id = $1',
+    [clientId]
+  );
+  return result.rows[0] || null;
+}
+
+function redirectUriMatches(client, redirectUri) {
+  if (!client || !redirectUri) {
+    return false;
+  }
+  let uris = [];
+  try {
+    uris =
+      typeof client.redirect_uris === 'string'
+        ? JSON.parse(client.redirect_uris)
+        : Array.isArray(client.redirect_uris)
+          ? client.redirect_uris
+          : [];
+  } catch {
+    uris = [];
+  }
+  if (!Array.isArray(uris)) {
+    return false;
+  }
+  // Exact match only — wildcard and prefix-based matching are rejected.
+  return uris.includes(redirectUri);
 }
 
 // ──────────────────────────────────────────────
@@ -130,11 +234,21 @@ app.post('/clients', requireAuth, async (req, res) => {
 // Authorize
 // ──────────────────────────────────────────────
 
-app.get('/authorize', (req, res) => {
+app.get('/authorize', async (req, res) => {
   const { response_type, client_id, redirect_uri, scope, state } = req.query;
 
   if (!client_id || !redirect_uri) {
     return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+  }
+
+  const client = await getClient(client_id);
+  if (!client) {
+    return res.status(400).json({ error: 'Unknown client' });
+  }
+  if (!redirectUriMatches(client, redirect_uri)) {
+    return res.status(400).json({
+      error: 'redirect_uri is not registered for this client',
+    });
   }
 
   if (!req.session.user) {
@@ -164,6 +278,16 @@ app.post('/authorize', requireAuth, async (req, res) => {
 
     if (!client_id || !redirect_uri) {
       return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+    }
+
+    const client = await getClient(client_id);
+    if (!client) {
+      return res.status(400).json({ error: 'Unknown client' });
+    }
+    if (!redirectUriMatches(client, redirect_uri)) {
+      return res.status(400).json({
+        error: 'redirect_uri is not registered for this client',
+      });
     }
 
     if (approve === 'deny') {
@@ -303,6 +427,11 @@ app.get('/userinfo', async (req, res) => {
 // Start
 // ──────────────────────────────────────────────
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`OAuth service running on port ${PORT}`);
-});
+// Exported for testing; server only starts when run directly.
+module.exports = { app, redirectUriMatches };
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`OAuth service running on port ${PORT}`);
+  });
+}
