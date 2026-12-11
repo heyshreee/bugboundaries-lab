@@ -2,6 +2,8 @@ const express = require('express');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const cors = require('cors');
+const dns = require('dns/promises');
+const net = require('net');
 
 const app = express();
 const PORT = process.env.PORT || 3012;
@@ -11,11 +13,128 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
+
+// ──────────────────────────────────────────────
+// SSRF guard for outbound webhook deliveries
+// ──────────────────────────────────────────────
+
+const ALLOWED_WEBHOOK_HOSTS = (process.env.ALLOWED_WEBHOOK_HOSTS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// Hostnames that are explicit internal lab services and are therefore allowed
+// to resolve to private Docker-network addresses.
+const INTERNAL_LAB_HOSTS = (process.env.INTERNAL_LAB_HOSTS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+function ipv4ToNumber(ip) {
+  return ip.split('.').reduce((acc, octet) => acc * 256 + Number(octet), 0);
+}
+
+function isInIpv4Range(ip, start, end) {
+  const value = ipv4ToNumber(ip);
+  return value >= ipv4ToNumber(start) && value <= ipv4ToNumber(end);
+}
+
+function isPrivateOrReserved(ip) {
+  if (net.isIPv4(ip)) {
+    const ranges = [
+      ['0.0.0.0', '0.255.255.255'],
+      ['10.0.0.0', '10.255.255.255'],
+      ['100.64.0.0', '100.127.255.255'],
+      ['127.0.0.0', '127.255.255.255'],
+      ['169.254.0.0', '169.254.255.255'],
+      ['172.16.0.0', '172.31.255.255'],
+      ['192.0.0.0', '192.0.0.255'],
+      ['192.0.2.0', '192.0.2.255'],
+      ['192.168.0.0', '192.168.255.255'],
+      ['198.18.0.0', '198.19.255.255'],
+      ['224.0.0.0', '239.255.255.255'],
+      ['240.0.0.0', '255.255.255.254'],
+    ];
+    return ranges.some(([start, end]) => isInIpv4Range(ip, start, end));
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // fc00::/7
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // fe80::/10
+    if (lower.startsWith('::ffff:')) {
+      return isPrivateOrReserved(lower.slice('::ffff:'.length));
+    }
+    return false;
+  }
+  return true;
+}
+
+async function validateWebhookUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Invalid webhook URL');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// webhook URLs are allowed');
+  }
+  if (!parsed.hostname) {
+    throw new Error('Webhook URL must include a hostname');
+  }
+
+  if (
+    !ALLOWED_WEBHOOK_HOSTS.includes(parsed.hostname) &&
+    !ALLOWED_WEBHOOK_HOSTS.includes(`${parsed.hostname}:${parsed.port || ''}`)
+  ) {
+    throw new Error('Webhook destination is not in the allowed list');
+  }
+
+  const isInternalLab = INTERNAL_LAB_HOSTS.includes(parsed.hostname);
+
+  let addresses;
+  try {
+    addresses = await dns.lookup(parsed.hostname, { all: true });
+  } catch {
+    throw new Error('Unable to resolve webhook destination');
+  }
+  if (!addresses || addresses.length === 0) {
+    throw new Error('Webhook destination resolved to no address');
+  }
+
+  for (const { address } of addresses) {
+    if (isPrivateOrReserved(address) && !isInternalLab) {
+      throw new Error(`Webhook destination resolves to a restricted address: ${address}`);
+    }
+  }
+
+  return parsed;
+}
 
 // ──────────────────────────────────────────────
 // Health
@@ -182,13 +301,20 @@ app.post('/webhooks', async (req, res) => {
       return res.status(400).json({ error: 'Webhook URL is required' });
     }
 
+    let parsedUrl;
+    try {
+      parsedUrl = await validateWebhookUrl(url);
+    } catch (valErr) {
+      return res.status(400).json({ error: valErr.message });
+    }
+
     const secret = crypto.randomBytes(24).toString('hex');
 
     const result = await pool.query(
       `INSERT INTO payments.webhook_subscriptions (url, events, secret)
        VALUES ($1, $2, $3)
        RETURNING id, url, events, created_at`,
-      [url, events || ['*'], secret]
+      [parsedUrl.href, events || ['*'], secret]
     );
 
     res.status(201).json({ webhook: result.rows[0], secret });
@@ -216,6 +342,19 @@ app.post('/webhooks/trigger', async (req, res) => {
     }
 
     const webhook = result.rows[0];
+
+    // Re-validate the destination at delivery time (defense in depth).
+    let parsedUrl;
+    try {
+      parsedUrl = await validateWebhookUrl(webhook.url);
+    } catch (valErr) {
+      await pool.query(
+        `UPDATE payments.webhook_deliveries SET status = 'failed', error = $1 WHERE delivery_id = $2`,
+        [valErr.message, deliveryId]
+      );
+      return res.status(400).json({ error: valErr.message });
+    }
+
     const deliveryId = crypto.randomBytes(16).toString('hex');
 
     await pool.query(
@@ -225,8 +364,9 @@ app.post('/webhooks/trigger', async (req, res) => {
     );
 
     try {
-      const response = await fetch(webhook.url, {
+      const response = await fetch(parsedUrl.href, {
         method: 'POST',
+        redirect: 'manual', // do not follow redirects; each hop must be explicitly allowed
         headers: {
           'Content-Type': 'application/json',
           'X-Webhook-Secret': webhook.secret,
@@ -240,6 +380,10 @@ app.post('/webhooks/trigger', async (req, res) => {
           timestamp: new Date().toISOString(),
         }),
       });
+
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(`Redirects are not allowed (received ${response.status})`);
+      }
 
       await pool.query(
         `UPDATE payments.webhook_deliveries SET status_code = $1 WHERE delivery_id = $2`,
@@ -263,6 +407,11 @@ app.post('/webhooks/trigger', async (req, res) => {
 // Start
 // ──────────────────────────────────────────────
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Payments service running on port ${PORT}`);
-});
+// Exported for testing; server only starts when run directly.
+module.exports = { app, isPrivateOrReserved, validateWebhookUrl };
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Payments service running on port ${PORT}`);
+  });
+}

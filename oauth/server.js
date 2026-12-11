@@ -13,14 +13,32 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: {
@@ -40,6 +58,36 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   next();
+}
+
+async function getClient(clientId) {
+  const result = await pool.query(
+    'SELECT * FROM oauth.oauth_clients WHERE client_id = $1',
+    [clientId]
+  );
+  return result.rows[0] || null;
+}
+
+function redirectUriMatches(client, redirectUri) {
+  if (!client || !redirectUri) {
+    return false;
+  }
+  let uris = [];
+  try {
+    uris =
+      typeof client.redirect_uris === 'string'
+        ? JSON.parse(client.redirect_uris)
+        : Array.isArray(client.redirect_uris)
+          ? client.redirect_uris
+          : [];
+  } catch {
+    uris = [];
+  }
+  if (!Array.isArray(uris)) {
+    return false;
+  }
+  // Exact match only — wildcard and prefix-based matching are rejected.
+  return uris.includes(redirectUri);
 }
 
 // ──────────────────────────────────────────────
@@ -130,11 +178,21 @@ app.post('/clients', requireAuth, async (req, res) => {
 // Authorize
 // ──────────────────────────────────────────────
 
-app.get('/authorize', (req, res) => {
+app.get('/authorize', async (req, res) => {
   const { response_type, client_id, redirect_uri, scope, state } = req.query;
 
   if (!client_id || !redirect_uri) {
     return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+  }
+
+  const client = await getClient(client_id);
+  if (!client) {
+    return res.status(400).json({ error: 'Unknown client' });
+  }
+  if (!redirectUriMatches(client, redirect_uri)) {
+    return res.status(400).json({
+      error: 'redirect_uri is not registered for this client',
+    });
   }
 
   if (!req.session.user) {
@@ -164,6 +222,16 @@ app.post('/authorize', requireAuth, async (req, res) => {
 
     if (!client_id || !redirect_uri) {
       return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+    }
+
+    const client = await getClient(client_id);
+    if (!client) {
+      return res.status(400).json({ error: 'Unknown client' });
+    }
+    if (!redirectUriMatches(client, redirect_uri)) {
+      return res.status(400).json({
+        error: 'redirect_uri is not registered for this client',
+      });
     }
 
     if (approve === 'deny') {
@@ -303,6 +371,11 @@ app.get('/userinfo', async (req, res) => {
 // Start
 // ──────────────────────────────────────────────
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`OAuth service running on port ${PORT}`);
-});
+// Exported for testing; server only starts when run directly.
+module.exports = { app, redirectUriMatches };
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`OAuth service running on port ${PORT}`);
+  });
+}

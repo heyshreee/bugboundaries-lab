@@ -66,8 +66,9 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,9 +92,10 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -119,9 +121,10 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,9 +150,10 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -175,10 +179,11 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       IDENTITY_URL: http://identity:3001
       STORAGE_URL: http://storage:3011
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -200,6 +205,7 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3004
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     networks:
       - frontend
 
@@ -212,6 +218,7 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3005
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     networks:
       - frontend
 
@@ -224,6 +231,7 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3006
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     networks:
       - frontend
 
@@ -240,7 +248,9 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
     depends_on:
       postgres:
         condition: service_healthy
@@ -261,8 +271,9 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -284,8 +295,10 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       UPLOAD_DIR: /data/uploads
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
     volumes:
       - storage-data:/data/uploads
     depends_on:
@@ -308,7 +321,10 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      ALLOWED_WEBHOOK_HOSTS: ${ALLOWED_WEBHOOK_HOSTS}
+      INTERNAL_LAB_HOSTS: ${INTERNAL_LAB_HOSTS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -329,7 +345,8 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -350,7 +367,9 @@ services:
       DB_PORT: 5432
       DB_NAME: bugboundaries
       DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
     depends_on:
       postgres:
         condition: service_healthy

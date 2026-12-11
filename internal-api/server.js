@@ -4,20 +4,113 @@ const cors = require('cors');
 
 const app = express();
 const PORT = process.env.PORT || 3014;
+const IDENTITY_URL = process.env.IDENTITY_URL || 'http://identity:3001';
+
+// Service-to-service authentication token. Required for machine-to-machine calls.
+// Never committed; provided via INTERNAL_SERVICE_TOKEN environment variable.
+const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN || '';
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+// ──────────────────────────────────────────────
+// CORS — explicit origin allowlist
+// ──────────────────────────────────────────────
+
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow non-browser requests (curl, internal tooling) with no Origin header.
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
+
 app.use(express.json());
 
 // ──────────────────────────────────────────────
-// Health
+// Auth helpers
+// ──────────────────────────────────────────────
+
+function getBearerToken(req) {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1] : null;
+}
+
+function requireServiceAuth(req, res, next) {
+  if (!INTERNAL_SERVICE_TOKEN) {
+    return res
+      .status(500)
+      .json({ error: 'Internal service token not configured' });
+  }
+  const token = getBearerToken(req) || req.headers['x-internal-token'];
+  if (!token || token !== INTERNAL_SERVICE_TOKEN) {
+    return res.status(401).json({ error: 'Service authentication required' });
+  }
+  req.serviceAuth = true;
+  next();
+}
+
+async function getUserFromSession(req) {
+  const cookie = req.headers.cookie;
+  if (!cookie) return null;
+  try {
+    const resp = await fetch(`${IDENTITY_URL}/auth/me`, {
+      method: 'GET',
+      headers: { Cookie: cookie },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data.user || null;
+  } catch {
+    return null;
+  }
+}
+
+async function requireUserAuth(req, res, next) {
+  const user = await getUserFromSession(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  req.user = user;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  next();
+}
+
+function requireAuth(req, res, next) {
+  // Accept either a verified service token or an authenticated user session.
+  if (req.serviceAuth) {
+    return next();
+  }
+  return requireUserAuth(req, res, next);
+}
+
+// ──────────────────────────────────────────────
+// Health (public)
 // ──────────────────────────────────────────────
 
 app.get('/health', async (req, res) => {
@@ -30,10 +123,10 @@ app.get('/health', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// Users (internal)
+// Users (internal) — admin only
 // ──────────────────────────────────────────────
 
-app.get('/api/users', async (req, res) => {
+app.get('/api/users', requireUserAuth, requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, email, username, display_name, role, is_active, is_verified, created_at
@@ -46,7 +139,7 @@ app.get('/api/users', async (req, res) => {
   }
 });
 
-app.get('/api/users/:id', async (req, res) => {
+app.get('/api/users/:id', requireUserAuth, requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, email, username, display_name, role, is_active, is_verified,
@@ -67,10 +160,10 @@ app.get('/api/users/:id', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// Organizations (internal)
+// Organizations (internal) — service or admin
 // ──────────────────────────────────────────────
 
-app.get('/api/organizations', async (req, res) => {
+app.get('/api/organizations', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT o.id, o.name, o.slug, o.description, o.logo_url,
@@ -87,10 +180,10 @@ app.get('/api/organizations', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// System Reports
+// System Reports — service or admin
 // ──────────────────────────────────────────────
 
-app.get('/api/reports', async (req, res) => {
+app.get('/api/reports', requireAuth, async (req, res) => {
   try {
     const [users, orgs, products, orders, tickets, files] = await Promise.all([
       pool.query('SELECT COUNT(*) as count FROM users'),
@@ -121,22 +214,16 @@ app.get('/api/reports', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// System Config (intentionally exposed)
+// System Config — admin only. Never exposes DB credentials or secrets.
 // ──────────────────────────────────────────────
 
-app.get('/api/config', async (req, res) => {
+app.get('/api/config', requireUserAuth, requireAdmin, async (req, res) => {
   try {
     res.json({
       config: {
         app_name: 'BugBoundaries Lab',
         version: '0.2.0',
         environment: process.env.NODE_ENV || 'development',
-        database: {
-          host: process.env.DB_HOST || 'localhost',
-          port: process.env.DB_PORT || 5432,
-          database: process.env.DB_NAME || 'bugboundaries',
-          user: process.env.DB_USER || 'bbadmin',
-        },
         services: {
           identity: 'http://identity:3001',
           oauth: 'http://oauth:3010',
@@ -165,10 +252,10 @@ app.get('/api/config', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// Service Status
+// Service Status — service or admin
 // ──────────────────────────────────────────────
 
-app.get('/api/service-status', async (req, res) => {
+app.get('/api/service-status', requireAuth, async (req, res) => {
   const services = [
     { name: 'identity', port: 3001 },
     { name: 'oauth', port: 3010 },
@@ -210,10 +297,10 @@ app.get('/api/service-status', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
-// Audit Log
+// Audit Log — admin only
 // ──────────────────────────────────────────────
 
-app.get('/api/audit-log', async (req, res) => {
+app.get('/api/audit-log', requireUserAuth, requireAdmin, async (req, res) => {
   try {
     const limit = Math.min(parseInt(req.query.limit) || 100, 500);
 

@@ -10,25 +10,43 @@ const PORT = 3021;
 const frontendDir = path.join(__dirname, '..', 'frontend', 'build');
 
 const pool = new Pool({
-  host: 'postgres',
-  port: 5432,
-  database: 'bugboundaries',
-  user: 'bbadmin',
-  password: 'bbadmin_secret_2024',
+  host: process.env.DB_HOST || 'postgres',
+  port: parseInt(process.env.DB_PORT || '5432', 10),
+  database: process.env.DB_NAME || 'bugboundaries',
+  user: process.env.DB_USER || 'bbadmin',
+  password: process.env.DB_PASSWORD,
   max: 20,
   idleTimeoutMillis: 30000,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(session({
-  secret: 'eduspace-session-secret-2024',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: { secure: false, httpOnly: true, maxAge: 24 * 60 * 60 * 1000 }
 }));
 
-const IDENTITY_SERVICE = 'http://identity:3001';
+const IDENTITY_SERVICE = process.env.IDENTITY_SERVICE || process.env.IDENTITY_URL || 'http://identity:3001';
 
 const requireAuth = (req, res, next) => {
   if (!req.session.userId) {

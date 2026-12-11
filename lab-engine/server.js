@@ -9,7 +9,7 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
 // ---------------------------------------------------------------------------
@@ -154,16 +154,76 @@ async function initDB() {
 // ---------------------------------------------------------------------------
 app.use(express.json());
 
-// CORS — manual implementation to avoid adding a dependency
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// CORS — explicit origin allowlist (replaces wildcard)
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(204);
+  const origin = req.headers.origin;
+  if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+    if (origin) {
+      res.header('Access-Control-Allow-Origin', origin);
+    }
+    res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.header('Access-Control-Allow-Credentials', 'true');
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    return next();
+  }
+  return res.status(403).json({ error: 'Not allowed by CORS' });
+});
+
+const IDENTITY_URL = process.env.IDENTITY_URL || 'http://identity:3001';
+
+async function getUserFromSession(req) {
+  const cookie = req.headers.cookie;
+  if (!cookie) return null;
+  try {
+    const resp = await fetch(`${IDENTITY_URL}/auth/me`, {
+      method: 'GET',
+      headers: { Cookie: cookie },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data.user || null;
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth(req, res, next) {
+  const user = await getUserFromSession(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  req.user = user;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' });
   }
   next();
-});
+}
+
+async function getLearnerIdForUser(user) {
+  let result = await pool.query('SELECT id FROM lab_learners WHERE email = $1', [
+    user.email,
+  ]);
+  if (result.rows.length > 0) {
+    return result.rows[0].id;
+  }
+  const created = await pool.query(
+    'INSERT INTO lab_learners (name, email) VALUES ($1, $2) RETURNING id',
+    [user.username || user.email, user.email]
+  );
+  return created.rows[0].id;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -194,9 +254,9 @@ app.get('/event-types', (_req, res) => {
 // ---------------------------------------------------------------------------
 // Routes — Events
 // ---------------------------------------------------------------------------
-app.post('/events', async (req, res) => {
+app.post('/events', requireAuth, async (req, res) => {
   try {
-    const { event_type, source_service, user_id, payload } = req.body;
+    const { event_type, source_service, payload } = req.body;
 
     if (!event_type) {
       return res.status(400).json({ error: 'event_type is required' });
@@ -205,11 +265,14 @@ app.post('/events', async (req, res) => {
       return res.status(400).json({ error: `Invalid event_type. Valid types: ${EVENT_TYPES.join(', ')}` });
     }
 
+    // Identity is derived from the verified session; client-provided user_id is ignored.
+    const user_id = req.user.id;
+
     const result = await pool.query(
       `INSERT INTO lab_events (event_type, source_service, user_id, payload)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [event_type, source_service || null, user_id || null, payload ? JSON.stringify(payload) : null]
+      [event_type, source_service || null, user_id, payload ? JSON.stringify(payload) : null]
     );
 
     res.status(201).json({ event: result.rows[0] });
@@ -219,7 +282,7 @@ app.post('/events', async (req, res) => {
   }
 });
 
-app.get('/events', async (req, res) => {
+app.get('/events', requireAuth, async (req, res) => {
   try {
     const { type, limit = 50, offset = 0 } = req.query;
 
@@ -305,7 +368,7 @@ app.post('/learners', async (req, res) => {
   }
 });
 
-app.get('/learners', async (req, res) => {
+app.get('/learners', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { limit = 50, offset = 0 } = req.query;
 
@@ -330,9 +393,14 @@ app.get('/learners', async (req, res) => {
   }
 });
 
-app.get('/learners/:id', async (req, res) => {
+app.get('/learners/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
+
+    const learnerId = await getLearnerIdForUser(req.user);
+    if (id !== learnerId && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied' });
+    }
 
     const learnerResult = await pool.query('SELECT * FROM lab_learners WHERE id = $1', [id]);
     if (learnerResult.rows.length === 0) {
@@ -362,9 +430,14 @@ app.get('/learners/:id', async (req, res) => {
   }
 });
 
-app.get('/learners/:id/progress', async (req, res) => {
+app.get('/learners/:id/progress', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
+
+    const learnerId = await getLearnerIdForUser(req.user);
+    if (id !== learnerId && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied' });
+    }
 
     const learnerCheck = await pool.query('SELECT id FROM lab_learners WHERE id = $1', [id]);
     if (learnerCheck.rows.length === 0) {
@@ -391,7 +464,7 @@ app.get('/learners/:id/progress', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Routes — Learner-bound event ingestion
 // ---------------------------------------------------------------------------
-app.post('/learners/:id/events', async (req, res) => {
+app.post('/learners/:id/events', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { event_type, source_service, payload } = req.body;
@@ -403,16 +476,18 @@ app.post('/learners/:id/events', async (req, res) => {
       return res.status(400).json({ error: `Invalid event_type. Valid types: ${EVENT_TYPES.join(', ')}` });
     }
 
-    const learnerCheck = await pool.query('SELECT id FROM lab_learners WHERE id = $1', [id]);
-    if (learnerCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Learner not found' });
+    // Derive learner identity from the verified session; never trust a
+    // client-provided learner id for another user's progress.
+    const learnerId = await getLearnerIdForUser(req.user);
+    if (id !== learnerId && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Cannot record events for another learner' });
     }
 
     const result = await pool.query(
       `INSERT INTO lab_events (event_type, source_service, user_id, payload)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [event_type, source_service || null, id, payload ? JSON.stringify(payload) : null]
+      [event_type, source_service || null, req.user.id, payload ? JSON.stringify(payload) : null]
     );
 
     // Auto-track challenge progress from challenge.* events
@@ -430,7 +505,7 @@ app.post('/learners/:id/events', async (req, res) => {
              ON CONFLICT (learner_id, challenge_id) DO UPDATE SET
                status       = EXCLUDED.status,
                completed_at = NOW()`,
-            [id, challengeId, status]
+            [learnerId, challengeId, status]
           );
         } else {
           await pool.query(
@@ -439,7 +514,7 @@ app.post('/learners/:id/events', async (req, res) => {
              ON CONFLICT (learner_id, challenge_id) DO UPDATE SET
                status       = EXCLUDED.status,
                completed_at = NULL`,
-            [id, challengeId, status]
+            [learnerId, challengeId, status]
           );
         }
       }
@@ -455,7 +530,7 @@ app.post('/learners/:id/events', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Routes — Dashboard
 // ---------------------------------------------------------------------------
-app.get('/dashboard', async (req, res) => {
+app.get('/dashboard', requireAuth, requireAdmin, async (req, res) => {
   try {
     const [totalEvents, byType, activeLearners, challengeCompletions] = await Promise.all([
       pool.query('SELECT COUNT(*)::int AS total FROM lab_events'),
