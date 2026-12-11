@@ -46,6 +46,35 @@ app.use(
 app.use(express.json());
 
 // ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+
+// ──────────────────────────────────────────────
 // Auth helpers
 // ──────────────────────────────────────────────
 
@@ -280,7 +309,7 @@ app.get('/api/service-status', requireAuth, async (req, res) => {
         const data = await response.json();
         return { ...svc, status: 'up', details: data };
       } catch (err) {
-        return { ...svc, status: 'down', error: err.message };
+        return { ...svc, status: 'down', error: 'service unreachable' };
       }
     })
   );

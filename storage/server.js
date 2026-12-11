@@ -57,6 +57,35 @@ app.use(
 );
 app.use(express.json());
 
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+
 const IDENTITY_URL = process.env.IDENTITY_URL || 'http://identity:3001';
 
 // Dangerous extensions that must never be stored/served by this service.

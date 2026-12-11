@@ -347,6 +347,7 @@ services:
       DB_USER: bbadmin
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
     depends_on:
       postgres:
         condition: service_healthy

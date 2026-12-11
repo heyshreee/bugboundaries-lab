@@ -2,6 +2,7 @@ const express = require('express');
 const { Pool } = require('pg');
 const cors = require('cors');
 const session = require('express-session');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = 3020;
@@ -47,11 +48,66 @@ app.use(session({
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    secure: false,
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
     maxAge: 24 * 60 * 60 * 1000,
     sameSite: 'lax',
   },
 }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+const rateLimitWindows = new Map();
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    let record = rateLimitWindows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      rateLimitWindows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/auth/', rateLimiter(60 * 1000, 20)); // stricter on auth endpoints
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging) {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
 
 // Helper: get current user via identity service
 async function getCurrentUser(req) {
@@ -109,7 +165,7 @@ app.post('/auth/register', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -126,7 +182,7 @@ app.post('/auth/login', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -143,7 +199,7 @@ app.post('/auth/logout', async (req, res) => {
     }
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
@@ -157,7 +213,7 @@ app.get('/auth/me', async (req, res) => {
     const data = await resp.json();
     res.status(resp.status).json(data);
   } catch (err) {
-    res.status(502).json({ error: 'Identity service unavailable', details: err.message });
+    res.status(502).json({ error: 'Identity service unavailable', details: 'identity service unavailable' });
   }
 });
 
