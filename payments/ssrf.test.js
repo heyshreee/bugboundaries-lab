@@ -26,7 +26,8 @@ test('isPrivateOrReserved allows public IPv4', (t) => {
   assert.strictEqual(isPrivateOrReserved('1.1.1.1'), false);
 });
 
-test('isPrivateOrReserved blocks IPv6 loopback/link-local/unique-local', (t) => {
+test('isPrivateOrReserved blocks IPv6 loopback/link-local/unique-local/unspecified', (t) => {
+  assert.strictEqual(isPrivateOrReserved('::'), true);
   assert.strictEqual(isPrivateOrReserved('::1'), true);
   assert.strictEqual(isPrivateOrReserved('fe80::1'), true);
   assert.strictEqual(isPrivateOrReserved('fc00::1'), true);
