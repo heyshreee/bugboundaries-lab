@@ -29,7 +29,7 @@ app.use(
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -55,17 +55,24 @@ app.use(session({
 // Rate limiting (fixed-window, in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -163,9 +170,13 @@ app.post('/auth/register', async (req, res) => {
     );
 
     const user = result.rows[0];
-    req.session.user = user;
-
-    res.status(201).json({ user });
+    req.session.regenerate((err) => {
+      if (err) {
+        return res.status(500).json({ error: 'Failed to create session' });
+      }
+      req.session.user = user;
+      res.status(201).json({ user });
+    });
   } catch (err) {
     console.error('Register error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -316,12 +327,48 @@ app.get('/auth/users', requireAuth, async (req, res) => {
   }
 });
 
-// Get a single user's public profile
+// Search users (used by cross-app integrations such as EduSpace)
+// NOTE: Must be registered before /users/:id so "search" is not treated as an id.
+app.get('/users/search', requireAuth, async (req, res) => {
+  try {
+    const { q } = req.query;
+    if (!q) {
+      return res.status(400).json({ error: 'Query parameter q is required' });
+    }
+
+    const isAdmin = req.session.user.role === 'admin';
+    const result = await pool.query(
+      isAdmin
+        ? `SELECT id, email, username, display_name, avatar_url, role
+           FROM users
+           WHERE username ILIKE $1 OR display_name ILIKE $1 OR email ILIKE $1
+           ORDER BY username
+           LIMIT 20`
+        : `SELECT id, username, display_name, avatar_url
+           FROM users
+           WHERE username ILIKE $1 OR display_name ILIKE $1
+           ORDER BY username
+           LIMIT 20`,
+      [`%${q}%`]
+    );
+
+    res.json({ users: result.rows });
+  } catch (err) {
+    console.error('Search users error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Get a single user's profile (email/role restricted to self or admin)
 app.get('/users/:id', requireAuth, async (req, res) => {
   try {
+    const isSelfOrAdmin = req.session.user.id === req.params.id || req.session.user.role === 'admin';
     const result = await pool.query(
-      `SELECT id, email, username, display_name, role, avatar_url, is_verified, created_at
-       FROM users WHERE id = $1`,
+      isSelfOrAdmin
+        ? `SELECT id, email, username, display_name, role, avatar_url, is_verified, created_at
+           FROM users WHERE id = $1`
+        : `SELECT id, username, display_name, avatar_url, is_verified, created_at
+           FROM users WHERE id = $1`,
       [req.params.id]
     );
 
@@ -332,30 +379,6 @@ app.get('/users/:id', requireAuth, async (req, res) => {
     res.json({ user: result.rows[0] });
   } catch (err) {
     console.error('Get user error:', err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// Search users (used by cross-app integrations such as EduSpace)
-app.get('/users/search', requireAuth, async (req, res) => {
-  try {
-    const { q } = req.query;
-    if (!q) {
-      return res.status(400).json({ error: 'Query parameter q is required' });
-    }
-
-    const result = await pool.query(
-      `SELECT id, email, username, display_name, avatar_url, role
-       FROM users
-       WHERE username ILIKE $1 OR display_name ILIKE $1 OR email ILIKE $1
-       ORDER BY username
-       LIMIT 20`,
-      [`%${q}%`]
-    );
-
-    res.json({ users: result.rows });
-  } catch (err) {
-    console.error('Search users error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

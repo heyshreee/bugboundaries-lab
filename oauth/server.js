@@ -27,7 +27,7 @@ app.use(
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -53,17 +53,24 @@ app.use(session({
 // Rate limiting (fixed-window, in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -86,7 +93,7 @@ app.use('/token', rateLimiter(60 * 1000, 15));
 
 function csrfProtection(req, res, next) {
   const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-  if (!stateChanging) {
+  if (!stateChanging || req.path === '/token') {
     return next();
   }
   const token = req.headers['x-csrf-token'] || req.body._csrf;
@@ -212,12 +219,13 @@ app.post('/clients', requireAuth, async (req, res) => {
 
     const clientId = crypto.randomBytes(16).toString('hex');
     const clientSecret = crypto.randomBytes(32).toString('hex');
+    const clientSecretHash = await bcrypt.hash(clientSecret, 10);
 
     const result = await pool.query(
       `INSERT INTO oauth.oauth_clients (client_id, client_secret, name, redirect_uris)
        VALUES ($1, $2, $3, $4)
        RETURNING id, client_id, name, redirect_uris, created_at`,
-      [clientId, clientSecret, name, JSON.stringify(redirect_uris || [])]
+      [clientId, clientSecretHash, name, JSON.stringify(redirect_uris || [])]
     );
 
     res.status(201).json({
@@ -235,41 +243,46 @@ app.post('/clients', requireAuth, async (req, res) => {
 // ──────────────────────────────────────────────
 
 app.get('/authorize', async (req, res) => {
-  const { response_type, client_id, redirect_uri, scope, state } = req.query;
+  try {
+    const { response_type, client_id, redirect_uri, scope, state } = req.query;
 
-  if (!client_id || !redirect_uri) {
-    return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
-  }
+    if (!client_id || !redirect_uri) {
+      return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+    }
 
-  const client = await getClient(client_id);
-  if (!client) {
-    return res.status(400).json({ error: 'Unknown client' });
-  }
-  if (!redirectUriMatches(client, redirect_uri)) {
-    return res.status(400).json({
-      error: 'redirect_uri is not registered for this client',
-    });
-  }
+    const client = await getClient(client_id);
+    if (!client) {
+      return res.status(400).json({ error: 'Unknown client' });
+    }
+    if (!redirectUriMatches(client, redirect_uri)) {
+      return res.status(400).json({
+        error: 'redirect_uri is not registered for this client',
+      });
+    }
 
-  if (!req.session.user) {
-    const params = new URLSearchParams({
-      response_type: response_type || 'code',
+    if (!req.session.user) {
+      const params = new URLSearchParams({
+        response_type: response_type || 'code',
+        client_id,
+        redirect_uri,
+        scope: scope || 'openid',
+        state: state || '',
+      });
+      return res.redirect(`/login?${params.toString()}`);
+    }
+
+    res.json({
+      mode: 'authorize',
+      user: { id: req.session.user.id, username: req.session.user.username },
       client_id,
       redirect_uri,
       scope: scope || 'openid',
-      state: state || '',
+      state,
     });
-    return res.redirect(`/login?${params.toString()}`);
+  } catch (err) {
+    console.error('Authorize error:', err);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  res.json({
-    mode: 'authorize',
-    user: { id: req.session.user.id, username: req.session.user.username },
-    client_id,
-    redirect_uri,
-    scope: scope || 'openid',
-    state,
-  });
 });
 
 app.post('/authorize', requireAuth, async (req, res) => {
@@ -321,13 +334,24 @@ app.post('/authorize', requireAuth, async (req, res) => {
 
 app.post('/token', async (req, res) => {
   try {
-    const { grant_type, code, redirect_uri, client_id, client_secret } = req.body;
+    let { grant_type, code, redirect_uri, client_id, client_secret } = req.body;
+
+    // Support HTTP Basic client authentication (client_secret_basic)
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Basic ')) {
+      const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf8');
+      const sep = decoded.indexOf(':');
+      if (sep !== -1) {
+        client_id = client_id || decoded.slice(0, sep);
+        client_secret = client_secret || decoded.slice(sep + 1);
+      }
+    }
 
     if (grant_type !== 'authorization_code') {
       return res.status(400).json({ error: 'unsupported_grant_type' });
     }
 
-    if (!code || !redirect_uri || !client_id) {
+    if (!code || !redirect_uri || !client_id || !client_secret) {
       return res.status(400).json({ error: 'invalid_request' });
     }
 
@@ -341,13 +365,17 @@ app.post('/token', async (req, res) => {
     }
 
     const client = clientResult.rows[0];
-    if (client_secret && !(await bcrypt.compare(client_secret, client.client_secret))) {
+    if (!(await bcrypt.compare(client_secret, client.client_secret))) {
       return res.status(401).json({ error: 'invalid_client' });
     }
 
+    // Atomic single-use redemption prevents authorization-code replay races.
     const codeResult = await pool.query(
-      `SELECT * FROM oauth.oauth_codes
-       WHERE code = $1 AND client_id = $2 AND redirect_uri = $3 AND used = false AND expires_at > NOW()`,
+      `UPDATE oauth.oauth_codes
+       SET used = true
+       WHERE code = $1 AND client_id = $2 AND redirect_uri = $3
+         AND used = false AND expires_at > NOW()
+       RETURNING *`,
       [code, client_id, redirect_uri]
     );
 
@@ -356,8 +384,6 @@ app.post('/token', async (req, res) => {
     }
 
     const authCode = codeResult.rows[0];
-
-    await pool.query('UPDATE oauth.oauth_codes SET used = true WHERE id = $1', [authCode.id]);
 
     const accessToken = crypto.randomBytes(48).toString('hex');
     const refreshToken = crypto.randomBytes(48).toString('hex');

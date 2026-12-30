@@ -1,8 +1,10 @@
 const express = require('express');
+const crypto = require('crypto');
 const { Pool } = require('pg');
 
 const app = express();
 const PORT = process.env.PORT || 3007;
+const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN || '';
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
@@ -408,15 +410,15 @@ const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
-// CORS — explicit origin allowlist (replaces wildcard)
+// CORS — explicit origin allowlist (fail-closed for cross-origin browsers)
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+  if (!origin || allowedOrigins.includes(origin)) {
     if (origin) {
       res.header('Access-Control-Allow-Origin', origin);
     }
     res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Internal-Token');
     res.header('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
@@ -427,6 +429,17 @@ app.use((req, res, next) => {
 });
 
 const IDENTITY_URL = process.env.IDENTITY_URL || 'http://identity:3001';
+
+function hasValidServiceToken(req) {
+  if (!INTERNAL_SERVICE_TOKEN) return false;
+  const auth = req.headers.authorization || '';
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  const token = (match ? match[1] : null) || req.headers['x-internal-token'] || '';
+  const expectedBuf = Buffer.from(INTERNAL_SERVICE_TOKEN, 'utf8');
+  const actualBuf = Buffer.from(String(token), 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
 
 async function getUserFromSession(req) {
   const cookie = req.headers.cookie;
@@ -445,6 +458,10 @@ async function getUserFromSession(req) {
 }
 
 async function requireAuth(req, res, next) {
+  if (hasValidServiceToken(req)) {
+    req.serviceAuth = true;
+    return next();
+  }
   const user = await getUserFromSession(req);
   if (!user) {
     return res.status(401).json({ error: 'Authentication required' });
@@ -454,6 +471,7 @@ async function requireAuth(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
+  if (req.serviceAuth) return next();
   if (!req.user || req.user.role !== 'admin') {
     return res.status(403).json({ error: 'Admin access required' });
   }
@@ -478,17 +496,24 @@ async function getLearnerIdForUser(user) {
 // Rate limiting (fixed-window, in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -543,8 +568,8 @@ app.post('/events', requireAuth, async (req, res) => {
       return res.status(400).json({ error: `Invalid event_type. Valid types: ${EVENT_TYPES.join(', ')}` });
     }
 
-    // Identity is derived from the verified session; client-provided user_id is ignored.
-    const user_id = req.user.id;
+    // Identity is derived from the verified session unless submitted by a trusted service.
+    const user_id = req.serviceAuth ? (req.body.user_id || null) : req.user.id;
 
     const result = await pool.query(
       `INSERT INTO lab_events (event_type, source_service, user_id, payload)
@@ -560,7 +585,7 @@ app.post('/events', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/events', requireAuth, async (req, res) => {
+app.get('/events', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { type, limit = 50, offset = 0 } = req.query;
 
@@ -574,8 +599,8 @@ app.get('/events', requireAuth, async (req, res) => {
 
     query += ' ORDER BY created_at DESC';
 
-    const lim = parseInt(limit, 10);
-    const off = parseInt(offset, 10);
+    const lim = Math.max(1, Math.min(parseInt(limit, 10) || 50, 500));
+    const off = Math.max(0, parseInt(offset, 10) || 0);
     params.push(lim);
     query += ` LIMIT $${params.length}`;
     params.push(off);
@@ -687,9 +712,71 @@ app.get('/evidence', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/evidence/:id/review', requireAuth, requireAdmin, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { status, review_notes } = req.body;
+    if (!['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ error: 'status must be approved or rejected' });
+    }
+
+    await client.query('BEGIN');
+    const evResult = await client.query(
+      `UPDATE lab_evidence
+       SET status = $1, reviewed_at = NOW(), reviewed_by = $2, review_notes = $3
+       WHERE id = $4
+       RETURNING *`,
+      [status, req.serviceAuth ? null : req.user.id, review_notes || null, req.params.id]
+    );
+
+    if (evResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Evidence not found' });
+    }
+
+    const ev = evResult.rows[0];
+    let pointsAwarded = 0;
+
+    if (status === 'approved' && ev.challenge_id) {
+      const chResult = await client.query('SELECT points FROM lab_challenges WHERE id = $1', [ev.challenge_id]);
+      pointsAwarded = chResult.rows.length > 0 ? (chResult.rows[0].points || 0) : 0;
+
+      await client.query(
+        `INSERT INTO lab_learner_progress (learner_id, challenge_id, status, completed_at)
+         VALUES ($1, $2, 'completed', NOW())
+         ON CONFLICT (learner_id, challenge_id) DO UPDATE SET
+           status = 'completed',
+           completed_at = NOW()`,
+        [ev.learner_id, ev.challenge_id]
+      );
+
+      await client.query(
+        `INSERT INTO lab_attempts (learner_id, challenge_id, evidence_ref, status, points_awarded)
+         VALUES ($1, $2, $3, 'completed', $4)`,
+        [ev.learner_id, ev.challenge_id, ev.evidence_ref || ev.id, pointsAwarded]
+      );
+    } else if (status === 'rejected' && ev.challenge_id) {
+      await client.query(
+        `INSERT INTO lab_attempts (learner_id, challenge_id, evidence_ref, status, points_awarded)
+         VALUES ($1, $2, $3, 'failed', 0)`,
+        [ev.learner_id, ev.challenge_id, ev.evidence_ref || ev.id]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.json({ evidence: ev, points_awarded: pointsAwarded });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Review evidence error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client.release();
+  }
+});
+
 app.post('/attempts', requireAuth, async (req, res) => {
   try {
-    const { challenge_id, evidence_ref, status = 'submitted' } = req.body;
+    const { challenge_id, evidence_ref } = req.body;
 
     if (!challenge_id) {
       return res.status(400).json({ error: 'challenge_id is required' });
@@ -702,8 +789,11 @@ app.post('/attempts', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'Challenge not found' });
     }
 
-    const ch = challenge.rows[0];
-    const pointsAwarded = status === 'completed' ? ch.points : 0;
+    // Never trust learner-submitted completion status. Learners submit attempts
+    // as pending review; completion & points are awarded only by trusted
+    // server-side evaluation or instructor review (/evidence/:id/review).
+    const status = 'submitted';
+    const pointsAwarded = 0;
 
     const result = await pool.query(
       `INSERT INTO lab_attempts (learner_id, challenge_id, evidence_ref, status, points_awarded)
@@ -712,17 +802,12 @@ app.post('/attempts', requireAuth, async (req, res) => {
       [learnerId, challenge_id, evidence_ref || null, status, pointsAwarded]
     );
 
-    // If completed, upsert progress
-    if (status === 'completed') {
-      await pool.query(
-        `INSERT INTO lab_learner_progress (learner_id, challenge_id, status, completed_at)
-         VALUES ($1, $2, 'completed', NOW())
-         ON CONFLICT (learner_id, challenge_id) DO UPDATE SET
-           status       = EXCLUDED.status,
-           completed_at = NOW()`,
-        [learnerId, challenge_id]
-      );
-    }
+    await pool.query(
+      `INSERT INTO lab_learner_progress (learner_id, challenge_id, status)
+       VALUES ($1, $2, 'started')
+       ON CONFLICT (learner_id, challenge_id) DO NOTHING`,
+      [learnerId, challenge_id]
+    );
 
     res.status(201).json({ attempt: result.rows[0], points_awarded: pointsAwarded });
   } catch (err) {
@@ -757,9 +842,11 @@ app.get('/attempts', requireAuth, async (req, res) => {
 // ---------------------------------------------------------------------------
 // Routes — Learners
 // ---------------------------------------------------------------------------
-app.post('/learners', async (req, res) => {
+app.post('/learners', requireAuth, async (req, res) => {
   try {
-    const { name, email } = req.body;
+    const isPrivileged = req.serviceAuth || (req.user && req.user.role === 'admin');
+    const name = isPrivileged ? (req.body.name || req.user?.username) : (req.body.name || req.user.username || req.user.email);
+    const email = isPrivileged ? req.body.email : req.user.email;
 
     if (!name || !email) {
       return res.status(400).json({ error: 'name and email are required' });
@@ -786,8 +873,8 @@ app.get('/learners', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { limit = 50, offset = 0 } = req.query;
 
-    const lim = parseInt(limit, 10);
-    const off = parseInt(offset, 10);
+    const lim = Math.max(1, Math.min(parseInt(limit, 10) || 50, 500));
+    const off = Math.max(0, parseInt(offset, 10) || 0);
 
     const result = await pool.query(
       `SELECT l.*,
@@ -909,25 +996,38 @@ app.post('/learners/:id/events', requireAuth, async (req, res) => {
 
     // Derive learner identity from the verified session; never trust a
     // client-provided learner id for another user's progress.
-    const learnerId = await getLearnerIdForUser(req.user);
-    if (id !== learnerId && req.user.role !== 'admin') {
-      return res.status(403).json({ error: 'Cannot record events for another learner' });
+    const isPrivileged = req.serviceAuth || (req.user && req.user.role === 'admin');
+    let learnerId = id;
+    if (!isPrivileged) {
+      learnerId = await getLearnerIdForUser(req.user);
+      if (id !== learnerId) {
+        return res.status(403).json({ error: 'Cannot record events for another learner' });
+      }
     }
 
     const result = await pool.query(
       `INSERT INTO lab_events (event_type, source_service, user_id, payload)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [event_type, source_service || null, req.user.id, payload ? JSON.stringify(payload) : null]
+      [event_type, source_service || null, req.serviceAuth ? (req.body.user_id || null) : req.user.id, payload ? JSON.stringify(payload) : null]
     );
 
-    // Auto-track challenge progress from challenge.* events
+    // Track challenge progress: learners may only mark challenges 'started'.
+    // 'completed' and 'failed' transitions require a verified service token or admin.
     if (event_type === 'challenge.started' || event_type === 'challenge.completed' || event_type === 'challenge.failed') {
       const challengeId = payload && (payload.challenge_id || payload.challengeId);
       if (challengeId) {
         const status = event_type === 'challenge.started' ? 'started'
           : event_type === 'challenge.completed' ? 'completed'
           : 'failed';
+
+        if ((status === 'completed' || status === 'failed') && !isPrivileged) {
+          return res.status(202).json({
+            event: result.rows[0],
+            progress_updated: false,
+            message: 'Completion requires server-side verification or instructor review',
+          });
+        }
 
         if (status === 'completed') {
           await pool.query(
@@ -943,8 +1043,8 @@ app.post('/learners/:id/events', requireAuth, async (req, res) => {
             `INSERT INTO lab_learner_progress (learner_id, challenge_id, status)
              VALUES ($1, $2, $3)
              ON CONFLICT (learner_id, challenge_id) DO UPDATE SET
-               status       = EXCLUDED.status,
-               completed_at = NULL`,
+               status       = CASE WHEN lab_learner_progress.status = 'completed' THEN 'completed' ELSE EXCLUDED.status END,
+               completed_at = CASE WHEN lab_learner_progress.status = 'completed' THEN lab_learner_progress.completed_at ELSE NULL END`,
             [learnerId, challengeId, status]
           );
         }

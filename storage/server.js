@@ -47,7 +47,7 @@ app.use(
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -61,17 +61,24 @@ app.use(express.json());
 // Rate limiting (fixed-window, in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -94,9 +101,31 @@ const DANGEROUS_EXTENSIONS = new Set([
   'exe', 'dll', 'sh', 'bash', 'cgi', 'py', 'rb', 'pl',
 ]);
 
+const ACTIVE_CONTENT_TYPES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/xml',
+  'application/xml',
+  'text/javascript',
+  'application/javascript',
+]);
+
 function fileExtension(filename) {
-  const idx = filename.lastIndexOf('.');
-  return idx === -1 ? '' : filename.slice(idx + 1).toLowerCase();
+  const base = path.basename(String(filename || ''));
+  const idx = base.lastIndexOf('.');
+  return idx === -1 ? '' : base.slice(idx + 1).toLowerCase();
+}
+
+function sanitizeFilename(filename) {
+  return path.basename(String(filename || 'file')).replace(/[\r\n"\\]/g, '_');
+}
+
+function isPathInsideUploadDir(filePath) {
+  if (!filePath) return false;
+  const baseDir = path.resolve(UPLOAD_DIR) + path.sep;
+  const resolved = path.resolve(filePath);
+  return resolved.startsWith(baseDir);
 }
 
 function isDangerousFile(file) {
@@ -104,7 +133,7 @@ function isDangerousFile(file) {
   if (DANGEROUS_EXTENSIONS.has(ext)) {
     return true;
   }
-  const dangerousMime = /^\/(x-)?(php|jsp|asp|exe|sh|cgi|python|ruby|perl)/i.test(
+  const dangerousMime = /^(application|text)\/(x-)?(php|jsp|asp|exe|sh|cgi|python|ruby|perl|httpd-php)/i.test(
     file.mimetype || ''
   );
   return dangerousMime;
@@ -159,6 +188,7 @@ app.post('/objects', requireAuth, upload.single('file'), async (req, res) => {
     }
 
     if (isDangerousFile(req.file)) {
+      fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'File type not allowed' });
     }
 
@@ -173,6 +203,9 @@ app.post('/objects', requireAuth, upload.single('file'), async (req, res) => {
 
     res.status(201).json({ object: result.rows[0] });
   } catch (err) {
+    if (req.file && req.file.path) {
+      fs.unlink(req.file.path, () => {});
+    }
     console.error('Upload error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -218,12 +251,13 @@ app.get('/download/:id', requireAuth, async (req, res) => {
     }
 
     const file = result.rows[0];
-    if (!fs.existsSync(file.file_path)) {
+    if (!isPathInsideUploadDir(file.file_path) || !fs.existsSync(file.file_path)) {
       return res.status(404).json({ error: 'File not found on disk' });
     }
 
-    res.setHeader('Content-Type', file.mime_type);
-    res.setHeader('Content-Disposition', `attachment; filename="${file.original_name}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', file.mime_type || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(file.original_name)}"`);
     fs.createReadStream(file.file_path).pipe(res);
   } catch (err) {
     console.error('Download error:', err);
@@ -248,12 +282,17 @@ app.get('/preview/:id', requireAuth, async (req, res) => {
     }
 
     const file = result.rows[0];
-    if (!fs.existsSync(file.file_path)) {
+    if (!isPathInsideUploadDir(file.file_path) || !fs.existsSync(file.file_path)) {
       return res.status(404).json({ error: 'File not found on disk' });
     }
 
-    res.setHeader('Content-Type', file.mime_type);
-    res.setHeader('Content-Disposition', `inline; filename="${file.original_name}"`);
+    const normalizedMime = String(file.mime_type || '').split(';')[0].trim().toLowerCase();
+    const isActiveContent = ACTIVE_CONTENT_TYPES.has(normalizedMime);
+    const disposition = isActiveContent ? 'attachment' : 'inline';
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', isActiveContent ? 'application/octet-stream' : (file.mime_type || 'application/octet-stream'));
+    res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizeFilename(file.original_name)}"`);
     fs.createReadStream(file.file_path).pipe(res);
   } catch (err) {
     console.error('Preview error:', err);
@@ -278,7 +317,7 @@ app.delete('/objects/:id', requireAuth, async (req, res) => {
     }
 
     const filePath = result.rows[0].file_path;
-    if (filePath && fs.existsSync(filePath)) {
+    if (isPathInsideUploadDir(filePath) && fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
 
@@ -293,6 +332,10 @@ app.delete('/objects/:id', requireAuth, async (req, res) => {
 // Start
 // ──────────────────────────────────────────────
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Storage service running on port ${PORT}`);
-});
+module.exports = { app, isDangerousFile, sanitizeFilename, isPathInsideUploadDir };
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Storage service running on port ${PORT}`);
+  });
+}

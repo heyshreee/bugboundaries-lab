@@ -27,7 +27,7 @@ app.use(
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -41,17 +41,24 @@ app.use(express.json());
 // Rate limiting (fixed-window, in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -111,7 +118,7 @@ function isPrivateOrReserved(ip) {
   }
   if (net.isIPv6(ip)) {
     const lower = ip.toLowerCase();
-    if (lower === '::1') return true;
+    if (lower === '::' || lower === '::1' || lower === '0:0:0:0:0:0:0:0' || lower === '0:0:0:0:0:0:0:1') return true;
     if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // fc00::/7
     if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // fe80::/10
     if (lower.startsWith('::ffff:')) {
@@ -273,19 +280,32 @@ app.post('/payments/:id/refund', async (req, res) => {
 
     const payment = existing.rows[0];
     if (payment.status !== 'captured') {
-      return res.status(400).json({ error: 'Only captured payments can be refunded' });
+      return res.status(409).json({ error: 'Only captured payments can be refunded' });
+    }
+
+    const maxAmount = Number(payment.amount);
+    const finalAmount = refundAmount === undefined || refundAmount === null
+      ? maxAmount
+      : Number(refundAmount);
+
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0 || finalAmount > maxAmount) {
+      return res.status(400).json({ error: 'Refund amount must be positive and cannot exceed payment amount' });
     }
 
     const refundId = `ref_${crypto.randomBytes(16).toString('hex')}`;
-    const finalAmount = refundAmount || payment.amount;
 
+    // Atomic state transition prevents concurrent duplicate refunds.
     const result = await pool.query(
       `UPDATE payments.payment_records
        SET status = 'refunded', refund_id = $2, refund_amount = $3, updated_at = NOW()
-       WHERE id = $1
+       WHERE id = $1 AND status = 'captured'
        RETURNING id, amount, currency, status, refund_id, refund_amount, updated_at`,
       [req.params.id, refundId, finalAmount]
     );
+
+    if (result.rows.length === 0) {
+      return res.status(409).json({ error: 'Payment has already been refunded or is not captured' });
+    }
 
     res.json({ payment: result.rows[0] });
   } catch (err) {
@@ -371,6 +391,13 @@ app.post('/webhooks/trigger', async (req, res) => {
     }
 
     const webhook = result.rows[0];
+    const deliveryId = crypto.randomBytes(16).toString('hex');
+
+    await pool.query(
+      `INSERT INTO payments.webhook_deliveries (webhook_id, event, payload, delivery_id, status)
+       VALUES ($1, $2, $3, $4, 'pending')`,
+      [webhook_id, event || 'test.event', JSON.stringify(payload || {}), deliveryId]
+    );
 
     // Re-validate the destination at delivery time (defense in depth).
     let parsedUrl;
@@ -383,14 +410,6 @@ app.post('/webhooks/trigger', async (req, res) => {
       );
       return res.status(400).json({ error: valErr.message });
     }
-
-    const deliveryId = crypto.randomBytes(16).toString('hex');
-
-    await pool.query(
-      `INSERT INTO payments.webhook_deliveries (webhook_id, event, payload, delivery_id, status)
-       VALUES ($1, $2, $3, $4, 'delivered')`,
-      [webhook_id, event || 'test.event', JSON.stringify(payload || {}), deliveryId]
-    );
 
     try {
       const response = await fetch(parsedUrl.href, {
@@ -414,9 +433,10 @@ app.post('/webhooks/trigger', async (req, res) => {
         throw new Error(`Redirects are not allowed (received ${response.status})`);
       }
 
+      const finalStatus = response.ok ? 'delivered' : 'failed';
       await pool.query(
-        `UPDATE payments.webhook_deliveries SET status_code = $1 WHERE delivery_id = $2`,
-        [response.status, deliveryId]
+        `UPDATE payments.webhook_deliveries SET status = $1, status_code = $2 WHERE delivery_id = $3`,
+        [finalStatus, response.status, deliveryId]
       );
     } catch (fetchErr) {
       await pool.query(
