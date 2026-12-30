@@ -5,19 +5,20 @@ services:
   postgres:
     image: postgres:15-alpine
     container_name: bb-postgres
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: bugboundaries
-      POSTGRES_USER: bbadmin
-      POSTGRES_PASSWORD: bbadmin_secret_2024
+      POSTGRES_DB: ${POSTGRES_DB:-bugboundaries}
+      POSTGRES_USER: ${POSTGRES_USER:-bbadmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     networks:
       - database
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U bbadmin -d bugboundaries"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bbadmin} -d ${POSTGRES_DB:-bugboundaries}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -28,8 +29,9 @@ services:
   nginx:
     image: nginx:alpine
     container_name: bb-nginx
+    restart: unless-stopped
     ports:
-      - "80:80"
+      - "${NGINX_BIND_HOST:-127.0.0.1}:${NGINX_PORT:-80}:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
@@ -59,18 +61,27 @@ services:
   identity:
     build: ./identity
     container_name: bb-identity
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3001
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -84,21 +95,30 @@ services:
       context: ./shop
       dockerfile: api/Dockerfile
     container_name: bb-shop-api
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3002
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
       identity:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -112,21 +132,30 @@ services:
       context: ./connectly
       dockerfile: api/Dockerfile
     container_name: bb-connectly
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3020
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
       identity:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3020/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -140,21 +169,30 @@ services:
       context: ./eduspace
       dockerfile: api/Dockerfile
     container_name: bb-eduspace
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3021
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       IDENTITY_URL: http://identity:3001
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
       identity:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3021/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -168,17 +206,20 @@ services:
       context: ./helpdesk
       dockerfile: api/Dockerfile
     container_name: bb-helpdesk
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3022
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       IDENTITY_URL: http://identity:3001
       STORAGE_URL: http://storage:3011
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,6 +227,12 @@ services:
         condition: service_started
       storage:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3022/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -197,35 +244,79 @@ services:
   portal:
     build: ./portal
     container_name: bb-portal
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3004
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
 
   # ──────────────────────────────────────────────
-  # Research Workspace (Stub)
+  # Research Workspace
   # ──────────────────────────────────────────────
   research:
     build: ./research
     container_name: bb-research
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3005
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
+      - database
 
   # ──────────────────────────────────────────────
-  # Admin Console (Stub)
+  # Admin Console
   # ──────────────────────────────────────────────
   admin:
     build: ./admin
     container_name: bb-admin
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3006
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
+      - database
 
   # ──────────────────────────────────────────────
   # Lab Engine (Event Collector)
@@ -233,17 +324,27 @@ services:
   lab-engine:
     build: ./lab-engine
     container_name: bb-lab-engine
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3007
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3007/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - backend
       - database
@@ -254,18 +355,27 @@ services:
   oauth:
     build: ./oauth
     container_name: bb-oauth
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3010
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
-      SESSION_SECRET: lab-session-secret-do-not-use-in-prod
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - frontend
       - backend
@@ -277,20 +387,29 @@ services:
   storage:
     build: ./storage
     container_name: bb-storage
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3011
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       UPLOAD_DIR: /data/uploads
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
     volumes:
       - storage-data:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3011/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - backend
       - database
@@ -301,17 +420,27 @@ services:
   payments:
     build: ./payments
     container_name: bb-payments
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3012
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      ALLOWED_WEBHOOK_HOSTS: ${ALLOWED_WEBHOOK_HOSTS}
+      INTERNAL_LAB_HOSTS: ${INTERNAL_LAB_HOSTS}
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3012/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - backend
       - database
@@ -322,17 +451,26 @@ services:
   mail:
     build: ./mail
     container_name: bb-mail
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3013
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      IDENTITY_URL: http://identity:3001
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3013/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - backend
       - database
@@ -343,19 +481,32 @@ services:
   internal-api:
     build: ./internal-api
     container_name: bb-internal-api
+    restart: unless-stopped
     environment:
       NODE_ENV: development
       PORT: 3014
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: bugboundaries
-      DB_USER: bbadmin
-      DB_PASSWORD: bbadmin_secret_2024
+      DB_NAME: ${POSTGRES_DB:-bugboundaries}
+      DB_USER: ${POSTGRES_USER:-bbadmin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      IDENTITY_URL: http://identity:3001
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN must be set in .env}
     depends_on:
       postgres:
         condition: service_healthy
+      identity:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3014/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - internal
+      - backend
       - database
 
 volumes:

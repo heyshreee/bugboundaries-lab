@@ -5,6 +5,10 @@ const PORT = process.env.PORT || 3004;
 
 app.use('/static', express.static(path.join(__dirname, 'static')));
 
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'portal' });
+});
+
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'static', 'index.html'));
 });

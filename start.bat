@@ -14,7 +14,7 @@ echo   Research:    http://research.lab.local
 echo   Admin:       http://admin.lab.local
 echo   Lab Engine:  http://lab-engine.lab.local
 echo.
-echo Database: localhost:5432 (bbadmin / bbadmin_secret_2024)
+echo Database: 127.0.0.1:5432 (credentials from your local .env)
 echo.
 echo Test accounts:
 echo   admin@lab.local  / admin123

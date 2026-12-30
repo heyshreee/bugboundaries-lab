@@ -13,23 +13,104 @@ const pool = new Pool({
   port: process.env.DB_PORT || 5432,
   database: process.env.DB_NAME || 'bugboundaries',
   user: process.env.DB_USER || 'bbadmin',
-  password: process.env.DB_PASSWORD || 'bbadmin_secret_2024',
+  password: process.env.DB_PASSWORD,
 });
 
-app.use(cors({ origin: true, credentials: true }));
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Not allowed by CORS: ${origin}`));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    secure: false,
+    secure: process.env.SESSION_COOKIE_SECURE === 'true',
     maxAge: 24 * 60 * 60 * 1000,
     sameSite: 'lax',
   },
 }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, in-memory, per IP)
+// ──────────────────────────────────────────────
+
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      windows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter()); // global: 100 requests/minute per IP
+app.use('/authorize', rateLimiter(60 * 1000, 15));
+app.use('/token', rateLimiter(60 * 1000, 15));
+
+// ──────────────────────────────────────────────
+// CSRF protection (double-submit via session)
+// ──────────────────────────────────────────────
+
+function csrfProtection(req, res, next) {
+  const stateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (!stateChanging || req.path === '/token') {
+    return next();
+  }
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  if (!token || !req.session.csrfToken || token !== req.session.csrfToken) {
+    return res.status(403).json({ error: 'Invalid or missing CSRF token' });
+  }
+  next();
+}
+
+app.use(csrfProtection);
+
+app.get('/csrf-token', (req, res) => {
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(16).toString('hex');
+  }
+  res.json({ csrfToken: req.session.csrfToken });
+});
 
 // ──────────────────────────────────────────────
 // Middleware
@@ -40,6 +121,36 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   next();
+}
+
+async function getClient(clientId) {
+  const result = await pool.query(
+    'SELECT * FROM oauth.oauth_clients WHERE client_id = $1',
+    [clientId]
+  );
+  return result.rows[0] || null;
+}
+
+function redirectUriMatches(client, redirectUri) {
+  if (!client || !redirectUri) {
+    return false;
+  }
+  let uris = [];
+  try {
+    uris =
+      typeof client.redirect_uris === 'string'
+        ? JSON.parse(client.redirect_uris)
+        : Array.isArray(client.redirect_uris)
+          ? client.redirect_uris
+          : [];
+  } catch {
+    uris = [];
+  }
+  if (!Array.isArray(uris)) {
+    return false;
+  }
+  // Exact match only — wildcard and prefix-based matching are rejected.
+  return uris.includes(redirectUri);
 }
 
 // ──────────────────────────────────────────────
@@ -108,12 +219,13 @@ app.post('/clients', requireAuth, async (req, res) => {
 
     const clientId = crypto.randomBytes(16).toString('hex');
     const clientSecret = crypto.randomBytes(32).toString('hex');
+    const clientSecretHash = await bcrypt.hash(clientSecret, 10);
 
     const result = await pool.query(
       `INSERT INTO oauth.oauth_clients (client_id, client_secret, name, redirect_uris)
        VALUES ($1, $2, $3, $4)
        RETURNING id, client_id, name, redirect_uris, created_at`,
-      [clientId, clientSecret, name, JSON.stringify(redirect_uris || [])]
+      [clientId, clientSecretHash, name, JSON.stringify(redirect_uris || [])]
     );
 
     res.status(201).json({
@@ -130,32 +242,47 @@ app.post('/clients', requireAuth, async (req, res) => {
 // Authorize
 // ──────────────────────────────────────────────
 
-app.get('/authorize', (req, res) => {
-  const { response_type, client_id, redirect_uri, scope, state } = req.query;
+app.get('/authorize', async (req, res) => {
+  try {
+    const { response_type, client_id, redirect_uri, scope, state } = req.query;
 
-  if (!client_id || !redirect_uri) {
-    return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
-  }
+    if (!client_id || !redirect_uri) {
+      return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+    }
 
-  if (!req.session.user) {
-    const params = new URLSearchParams({
-      response_type: response_type || 'code',
+    const client = await getClient(client_id);
+    if (!client) {
+      return res.status(400).json({ error: 'Unknown client' });
+    }
+    if (!redirectUriMatches(client, redirect_uri)) {
+      return res.status(400).json({
+        error: 'redirect_uri is not registered for this client',
+      });
+    }
+
+    if (!req.session.user) {
+      const params = new URLSearchParams({
+        response_type: response_type || 'code',
+        client_id,
+        redirect_uri,
+        scope: scope || 'openid',
+        state: state || '',
+      });
+      return res.redirect(`/login?${params.toString()}`);
+    }
+
+    res.json({
+      mode: 'authorize',
+      user: { id: req.session.user.id, username: req.session.user.username },
       client_id,
       redirect_uri,
       scope: scope || 'openid',
-      state: state || '',
+      state,
     });
-    return res.redirect(`/login?${params.toString()}`);
+  } catch (err) {
+    console.error('Authorize error:', err);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  res.json({
-    mode: 'authorize',
-    user: { id: req.session.user.id, username: req.session.user.username },
-    client_id,
-    redirect_uri,
-    scope: scope || 'openid',
-    state,
-  });
 });
 
 app.post('/authorize', requireAuth, async (req, res) => {
@@ -164,6 +291,16 @@ app.post('/authorize', requireAuth, async (req, res) => {
 
     if (!client_id || !redirect_uri) {
       return res.status(400).json({ error: 'Missing client_id or redirect_uri' });
+    }
+
+    const client = await getClient(client_id);
+    if (!client) {
+      return res.status(400).json({ error: 'Unknown client' });
+    }
+    if (!redirectUriMatches(client, redirect_uri)) {
+      return res.status(400).json({
+        error: 'redirect_uri is not registered for this client',
+      });
     }
 
     if (approve === 'deny') {
@@ -197,13 +334,24 @@ app.post('/authorize', requireAuth, async (req, res) => {
 
 app.post('/token', async (req, res) => {
   try {
-    const { grant_type, code, redirect_uri, client_id, client_secret } = req.body;
+    let { grant_type, code, redirect_uri, client_id, client_secret } = req.body;
+
+    // Support HTTP Basic client authentication (client_secret_basic)
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Basic ')) {
+      const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf8');
+      const sep = decoded.indexOf(':');
+      if (sep !== -1) {
+        client_id = client_id || decoded.slice(0, sep);
+        client_secret = client_secret || decoded.slice(sep + 1);
+      }
+    }
 
     if (grant_type !== 'authorization_code') {
       return res.status(400).json({ error: 'unsupported_grant_type' });
     }
 
-    if (!code || !redirect_uri || !client_id) {
+    if (!code || !redirect_uri || !client_id || !client_secret) {
       return res.status(400).json({ error: 'invalid_request' });
     }
 
@@ -217,13 +365,17 @@ app.post('/token', async (req, res) => {
     }
 
     const client = clientResult.rows[0];
-    if (client_secret && !(await bcrypt.compare(client_secret, client.client_secret))) {
+    if (!(await bcrypt.compare(client_secret, client.client_secret))) {
       return res.status(401).json({ error: 'invalid_client' });
     }
 
+    // Atomic single-use redemption prevents authorization-code replay races.
     const codeResult = await pool.query(
-      `SELECT * FROM oauth.oauth_codes
-       WHERE code = $1 AND client_id = $2 AND redirect_uri = $3 AND used = false AND expires_at > NOW()`,
+      `UPDATE oauth.oauth_codes
+       SET used = true
+       WHERE code = $1 AND client_id = $2 AND redirect_uri = $3
+         AND used = false AND expires_at > NOW()
+       RETURNING *`,
       [code, client_id, redirect_uri]
     );
 
@@ -232,8 +384,6 @@ app.post('/token', async (req, res) => {
     }
 
     const authCode = codeResult.rows[0];
-
-    await pool.query('UPDATE oauth.oauth_codes SET used = true WHERE id = $1', [authCode.id]);
 
     const accessToken = crypto.randomBytes(48).toString('hex');
     const refreshToken = crypto.randomBytes(48).toString('hex');
@@ -303,6 +453,11 @@ app.get('/userinfo', async (req, res) => {
 // Start
 // ──────────────────────────────────────────────
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`OAuth service running on port ${PORT}`);
-});
+// Exported for testing; server only starts when run directly.
+module.exports = { app, redirectUriMatches };
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`OAuth service running on port ${PORT}`);
+  });
+}
