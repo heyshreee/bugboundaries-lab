@@ -197,13 +197,16 @@ app.get('/api/products', optionalAuth, async (req, res) => {
     else if (sort === 'newest') query += ' ORDER BY p.created_at DESC';
     else query += ' ORDER BY p.is_featured DESC, p.created_at DESC';
 
+    const lim = Math.max(1, Math.min(parseInt(limit, 10) || 20, 100));
+    const off = Math.max(0, parseInt(offset, 10) || 0);
+
     paramCount++;
     query += ` LIMIT $${paramCount}`;
-    params.push(parseInt(limit));
+    params.push(lim);
 
     paramCount++;
     query += ` OFFSET $${paramCount}`;
-    params.push(parseInt(offset));
+    params.push(off);
 
     const result = await pool.query(query, params);
 
@@ -213,8 +216,8 @@ app.get('/api/products', optionalAuth, async (req, res) => {
     res.json({
       products: result.rows,
       total: parseInt(countResult.rows[0].count),
-      limit: parseInt(limit),
-      offset: parseInt(offset),
+      limit: lim,
+      offset: off,
     });
   } catch (err) {
     console.error('List products error:', err);
@@ -320,9 +323,13 @@ app.get('/api/cart', requireAuth, async (req, res) => {
 app.post('/api/cart', requireAuth, async (req, res) => {
   try {
     const { product_id, quantity = 1 } = req.body;
+    const qty = parseInt(quantity, 10);
 
     if (!product_id) {
       return res.status(400).json({ error: 'Product ID is required' });
+    }
+    if (!Number.isInteger(qty) || qty <= 0 || qty > 999) {
+      return res.status(400).json({ error: 'Quantity must be a positive integer between 1 and 999' });
     }
 
     const existing = await pool.query(
@@ -333,12 +340,12 @@ app.post('/api/cart', requireAuth, async (req, res) => {
     if (existing.rows.length > 0) {
       await pool.query(
         'UPDATE cart_items SET quantity = quantity + $1 WHERE user_id = $2 AND product_id = $3',
-        [quantity, req.session.user.id, product_id]
+        [qty, req.session.user.id, product_id]
       );
     } else {
       await pool.query(
         'INSERT INTO cart_items (user_id, product_id, quantity) VALUES ($1, $2, $3)',
-        [req.session.user.id, product_id, quantity]
+        [req.session.user.id, product_id, qty]
       );
     }
 
@@ -454,10 +461,12 @@ app.post('/api/orders', requireAuth, async (req, res) => {
 
     let discount = 0;
     if (coupon_code) {
-      // Atomically reserve the coupon to prevent race-condition double-use.
-      await pool.query('BEGIN');
+      // Atomically reserve the coupon on a single checked-out DB client so
+      // BEGIN / SELECT ... FOR UPDATE / UPDATE / COMMIT share one transaction.
+      const dbClient = await pool.connect();
       try {
-        const couponResult = await pool.query(
+        await dbClient.query('BEGIN');
+        const couponResult = await dbClient.query(
           `SELECT * FROM coupons WHERE code = $1 AND is_active = true
            AND (expires_at IS NULL OR expires_at > NOW())
            AND (max_uses IS NULL OR used_count < max_uses)
@@ -474,19 +483,21 @@ app.post('/api/orders', requireAuth, async (req, res) => {
               discount = coupon.discount_value;
             }
             // Update used count inside the same transaction.
-            await pool.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
+            await dbClient.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
           }
         }
 
-        await pool.query('COMMIT');
+        await dbClient.query('COMMIT');
       } catch (err) {
-        await pool.query('ROLLBACK');
+        await dbClient.query('ROLLBACK');
         throw err;
+      } finally {
+        dbClient.release();
       }
     }
 
     const tax = subtotal * 0.08; // 8% tax
-    const total = subtotal + tax - discount;
+    const total = Math.max(0, subtotal + tax - discount);
 
     // Create order (pending until payment)
     const orderResult = await pool.query(

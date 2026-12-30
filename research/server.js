@@ -23,7 +23,7 @@ app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -31,7 +31,43 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
+
+// ──────────────────────────────────────────────
+// Rate limiting (fixed-window, bounded in-memory, per IP)
+// ──────────────────────────────────────────────
+
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      windows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter());
 
 // ──────────────────────────────────────────────
 // Auth (derive identity from verified Identity session)
@@ -213,6 +249,130 @@ app.get('/health', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────
+// Notes (single row per user) — MUST precede /:tab routes
+// ──────────────────────────────────────────────
+
+app.get('/api/research/notes', requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT content, updated_at FROM research.notes WHERE user_id = $1',
+      [req.user.id]
+    );
+    res.json({
+      user_id: req.user.id,
+      content: result.rows.length ? result.rows[0].content : '',
+      updated_at: result.rows.length ? result.rows[0].updated_at : null,
+    });
+  } catch (err) {
+    console.error('Get notes error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.put('/api/research/notes', requireAuth, async (req, res) => {
+  try {
+    const { content } = req.body;
+    if (content === undefined) {
+      return res.status(400).json({ error: 'content is required' });
+    }
+
+    await pool.query(
+      `INSERT INTO research.notes (user_id, content, created_at, updated_at)
+       VALUES ($1, $2, NOW(), NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         content = EXCLUDED.content,
+         updated_at = NOW()`,
+      [req.user.id, content]
+    );
+
+    res.json({ message: 'Notes saved', user_id: req.user.id });
+  } catch (err) {
+    console.error('Put notes error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ──────────────────────────────────────────────
+// Export / Import — MUST precede /:tab routes
+// ──────────────────────────────────────────────
+
+app.get('/api/research/export', requireAuth, async (req, res) => {
+  try {
+    const data = { user_id: req.user.id, notes: {}, assets: [], endpoints: [], findings: [] };
+    const notesResult = await pool.query(
+      'SELECT content FROM research.notes WHERE user_id = $1',
+      [req.user.id]
+    );
+    data.notes = notesResult.rows.length ? { content: notesResult.rows[0].content } : {};
+
+    for (const tab of TABS) {
+      const result = await pool.query(
+        `SELECT * FROM research.${tab} WHERE user_id = $1 ORDER BY created_at`,
+        [req.user.id]
+      );
+      data[tab] = result.rows;
+    }
+
+    res.json(data);
+  } catch (err) {
+    console.error('Export error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.post('/api/research/import', requireAuth, async (req, res) => {
+  try {
+    const { notes } = req.body || {};
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      if (notes && notes.content !== undefined) {
+        await client.query(
+          `INSERT INTO research.notes (user_id, content, created_at, updated_at)
+           VALUES ($1, $2, NOW(), NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             content = EXCLUDED.content,
+             updated_at = NOW()`,
+          [req.user.id, notes.content]
+        );
+      }
+
+      for (const tab of TABS) {
+        const rows = Array.isArray(req.body[tab]) ? req.body[tab] : [];
+        if (rows.length > 500) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: `Too many rows for ${tab} (max 500)` });
+        }
+        for (const row of rows) {
+          const fields = upsertFields(tab, row);
+          const cols = ['user_id', ...Object.keys(fields)];
+          const vals = [req.user.id, ...Object.values(fields)];
+          const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
+          await client.query(
+            `INSERT INTO research.${tab} (${cols.join(', ')})
+             VALUES (${placeholders})`,
+            vals
+          );
+        }
+      }
+
+      await client.query('COMMIT');
+      res.json({ message: 'Imported', user_id: req.user.id });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error('Import error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ──────────────────────────────────────────────
 // Tab CRUD (assets, endpoints, findings)
 // ──────────────────────────────────────────────
 
@@ -224,8 +384,8 @@ app.get('/api/research/:tab', requireAuth, async (req, res) => {
     }
 
     const { clause, params } = filterClause(tab, { ...req.query, userId: req.user.id });
-    const limit = Math.min(parseInt(req.query.limit) || 100, 500);
-    const offset = parseInt(req.query.offset) || 0;
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 100, 500));
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
     params.push(limit, offset);
 
     const result = await pool.query(
@@ -323,126 +483,6 @@ app.delete('/api/research/:tab/:id', requireAuth, async (req, res) => {
     res.json({ message: 'Deleted' });
   } catch (err) {
     console.error(`Delete ${req.params.tab} error:`, err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// ──────────────────────────────────────────────
-// Notes (single row per user)
-// ──────────────────────────────────────────────
-
-app.get('/api/research/notes', requireAuth, async (req, res) => {
-  try {
-    const result = await pool.query(
-      'SELECT content, updated_at FROM research.notes WHERE user_id = $1',
-      [req.user.id]
-    );
-    res.json({
-      user_id: req.user.id,
-      content: result.rows.length ? result.rows[0].content : '',
-      updated_at: result.rows.length ? result.rows[0].updated_at : null,
-    });
-  } catch (err) {
-    console.error('Get notes error:', err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-app.put('/api/research/notes', requireAuth, async (req, res) => {
-  try {
-    const { content } = req.body;
-    if (content === undefined) {
-      return res.status(400).json({ error: 'content is required' });
-    }
-
-    await pool.query(
-      `INSERT INTO research.notes (user_id, content, created_at, updated_at)
-       VALUES ($1, $2, NOW(), NOW())
-       ON CONFLICT (user_id) DO UPDATE SET
-         content = EXCLUDED.content,
-         updated_at = NOW()`,
-      [req.user.id, content]
-    );
-
-    res.json({ message: 'Notes saved', user_id: req.user.id });
-  } catch (err) {
-    console.error('Put notes error:', err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// ──────────────────────────────────────────────
-// Export / Import
-// ──────────────────────────────────────────────
-
-app.get('/api/research/export', requireAuth, async (req, res) => {
-  try {
-    const data = { user_id: req.user.id, notes: {}, assets: [], endpoints: [], findings: [] };
-    const notesResult = await pool.query(
-      'SELECT content FROM research.notes WHERE user_id = $1',
-      [req.user.id]
-    );
-    data.notes = notesResult.rows.length ? { content: notesResult.rows[0].content } : {};
-
-    for (const tab of TABS) {
-      const result = await pool.query(
-        `SELECT * FROM research.${tab} WHERE user_id = $1 ORDER BY created_at`,
-        [req.user.id]
-      );
-      data[tab] = result.rows;
-    }
-
-    res.json(data);
-  } catch (err) {
-    console.error('Export error:', err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-app.post('/api/research/import', requireAuth, async (req, res) => {
-  try {
-    const { notes, assets = [], endpoints = [], findings = [] } = req.body || {};
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      if (notes && notes.content !== undefined) {
-        await client.query(
-          `INSERT INTO research.notes (user_id, content, created_at, updated_at)
-           VALUES ($1, $2, NOW(), NOW())
-           ON CONFLICT (user_id) DO UPDATE SET
-             content = EXCLUDED.content,
-             updated_at = NOW()`,
-          [req.user.id, notes.content]
-        );
-      }
-
-      for (const tab of TABS) {
-        const rows = req.body[tab] || [];
-        for (const row of rows) {
-          const fields = upsertFields(tab, row);
-          const cols = ['user_id', ...Object.keys(fields)];
-          const vals = [req.user.id, ...Object.values(fields)];
-          const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
-          await client.query(
-            `INSERT INTO research.${tab} (${cols.join(', ')})
-             VALUES (${placeholders})`,
-            vals
-          );
-        }
-      }
-
-      await client.query('COMMIT');
-      res.json({ message: 'Imported', user_id: req.user.id });
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  } catch (err) {
-    console.error('Import error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

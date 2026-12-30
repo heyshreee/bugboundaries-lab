@@ -24,7 +24,7 @@ app.use(
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -35,20 +35,27 @@ app.use(
 app.use(express.json());
 
 // ──────────────────────────────────────────────
-// Rate limiting (fixed-window, in-memory, per IP)
+// Rate limiting (fixed-window, bounded in-memory, per IP)
 // ──────────────────────────────────────────────
 
-const rateLimitWindows = new Map();
 function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
   return (req, res, next) => {
     const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
       .trim();
     const now = Date.now();
-    let record = rateLimitWindows.get(key);
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
     if (!record || now - record.start > windowMs) {
       record = { count: 0, start: now };
-      rateLimitWindows.set(key, record);
+      windows.set(key, record);
     }
     record.count++;
     res.set('RateLimit-Limit', max);
@@ -159,7 +166,7 @@ app.get('/mailbox/:address', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const limit = Math.min(parseInt(req.query.limit) || 50, 200);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 50, 200));
 
     const result = await pool.query(
       `SELECT id, from_address, to_addresses, subject, is_read, created_at

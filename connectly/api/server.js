@@ -147,7 +147,7 @@ app.get('/health', async (req, res) => {
     const dbResult = await pool.query('SELECT NOW()');
     res.json({ status: 'ok', service: 'connectly-api', db: 'connected', time: dbResult.rows[0].now });
   } catch (err) {
-    res.status(503).json({ status: 'error', service: 'connectly-api', db: 'disconnected', error: err.message });
+    res.status(503).json({ status: 'error', service: 'connectly-api', db: 'disconnected' });
   }
 });
 
@@ -506,7 +506,7 @@ app.get('/api/users/:id/posts', authOptional, async (req, res) => {
        FROM connectly.posts p
        JOIN public.users u ON p.user_id = u.id
        WHERE p.user_id = $1
-         AND (p.is_public = true OR (req.user IS NOT NULL AND p.user_id = $2))
+         AND (p.is_public = true OR ($2::uuid IS NOT NULL AND p.user_id = $2::uuid))
        ORDER BY p.created_at DESC
        LIMIT $3 OFFSET $4`,
       [req.params.id, req.user ? req.user.id : null, limit, offset]

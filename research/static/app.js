@@ -464,6 +464,14 @@
     event.target.value = '';
   };
 
+  function sanitizeUrl(url) {
+    const trimmed = String(url || '').trim();
+    if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+      return trimmed.replace(/"/g, '&quot;');
+    }
+    return '#';
+  }
+
   // ── Simple Markdown renderer ─────────────────────────────────
   function simpleMarkdown(md) {
     if (!md) return '<p style="color:var(--text-muted)">Nothing to preview yet.</p>';
@@ -482,8 +490,8 @@
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
       .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
-      .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2" style="max-width:100%">')
+      .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => `<img alt="${alt.replace(/"/g, '&quot;')}" src="${sanitizeUrl(src)}" style="max-width:100%">`)
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => `<a href="${sanitizeUrl(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`)
       .replace(/^---+$/gm, '<hr>')
       .replace(/^[\-\*] (.+)$/gm, '<li>$1</li>')
       .replace(/\n\n/g, '</p><p>')

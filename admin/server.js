@@ -23,7 +23,7 @@ app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`Not allowed by CORS: ${origin}`));
@@ -32,6 +32,38 @@ app.use(
   })
 );
 app.use(express.json());
+
+function rateLimiter(windowMs = 60 * 1000, max = 100) {
+  const windows = new Map();
+  const MAX_KEYS = 10000;
+  return (req, res, next) => {
+    const key = (req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    if (windows.size >= MAX_KEYS) {
+      for (const [k, v] of windows) {
+        if (now - v.start > windowMs) windows.delete(k);
+      }
+      if (windows.size >= MAX_KEYS) windows.clear();
+    }
+    let record = windows.get(key);
+    if (!record || now - record.start > windowMs) {
+      record = { count: 0, start: now };
+      windows.set(key, record);
+    }
+    record.count++;
+    res.set('RateLimit-Limit', max);
+    res.set('RateLimit-Remaining', Math.max(0, max - record.count));
+    res.set('RateLimit-Reset', new Date(record.start + windowMs).toISOString());
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+    next();
+  };
+}
+
+app.use(rateLimiter());
 
 // ──────────────────────────────────────────────
 // Auth (verified admin via Identity session)
@@ -89,8 +121,8 @@ app.get('/health', async (req, res) => {
 app.get('/api/admin/learners', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { limit = 50, offset = 0 } = req.query;
-    const lim = Math.min(parseInt(limit) || 50, 500);
-    const off = parseInt(offset) || 0;
+    const lim = Math.max(1, Math.min(parseInt(limit, 10) || 50, 500));
+    const off = Math.max(0, parseInt(offset, 10) || 0);
     const params = [lim, off];
 
     const result = await pool.query(
@@ -170,9 +202,9 @@ app.put('/api/admin/learners/:id', requireAuth, requireAdmin, async (req, res) =
     const { name, email } = req.body;
     const result = await pool.query(
       `UPDATE lab_learners
-       SET name = COALESCE($1, name), email = COALESCE($2, email), updated_at = NOW()
+       SET name = COALESCE($1, name), email = COALESCE($2, email)
        WHERE id = $3 RETURNING *`,
-      [name, email, req.params.id]
+      [name, email ? email.toLowerCase().trim() : null, req.params.id]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Learner not found' });
@@ -202,9 +234,17 @@ app.get('/api/admin/challenges', requireAuth, requireAdmin, async (req, res) => 
 
 app.post('/api/admin/challenges', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const { name, slug, description, category, difficulty, points, is_active } = req.body;
+    const { name, slug, description, category, difficulty = 1, points = 0, is_active } = req.body;
     if (!name || !slug) {
       return res.status(400).json({ error: 'name and slug are required' });
+    }
+    const diff = parseInt(difficulty, 10);
+    const pts = parseInt(points, 10);
+    if (!Number.isInteger(diff) || diff < 1 || diff > 5) {
+      return res.status(400).json({ error: 'difficulty must be an integer between 1 and 5' });
+    }
+    if (!Number.isInteger(pts) || pts < 0) {
+      return res.status(400).json({ error: 'points must be a non-negative integer' });
     }
     const result = await pool.query(
       `INSERT INTO lab_challenges (name, slug, description, category, difficulty, points, is_active)
@@ -213,14 +253,17 @@ app.post('/api/admin/challenges', requireAuth, requireAdmin, async (req, res) =>
         name,
         slug,
         description || null,
-        category || null,
-        difficulty || 1,
-        points || 0,
+        category || 'General',
+        diff,
+        pts,
         is_active !== false,
       ]
     );
     res.status(201).json({ challenge: result.rows[0] });
   } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'A challenge with that slug already exists' });
+    }
     console.error('Create challenge error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -234,7 +277,7 @@ app.put('/api/admin/challenges/:id', requireAuth, requireAdmin, async (req, res)
        SET name = COALESCE($1, name), slug = COALESCE($2, slug),
            description = COALESCE($3, description), category = COALESCE($4, category),
            difficulty = COALESCE($5, difficulty), points = COALESCE($6, points),
-           is_active = COALESCE($7, is_active), updated_at = NOW()
+           is_active = COALESCE($7, is_active)
        WHERE id = $8 RETURNING *`,
       [name, slug, description, category, difficulty, points, is_active, req.params.id]
     );
@@ -273,16 +316,16 @@ app.get('/api/admin/audit-log', requireAuth, requireAdmin, listEvents);
 async function listEvents(req, res) {
   try {
     const { limit = 100, offset = 0, type } = req.query;
-    const lim = Math.min(parseInt(limit) || 100, 500);
-    const off = parseInt(offset) || 0;
-    const params = [lim, off];
+    const lim = Math.max(1, Math.min(parseInt(limit, 10) || 100, 500));
+    const off = Math.max(0, parseInt(offset, 10) || 0);
+    const params = [];
     let query = 'SELECT * FROM lab_events';
     if (type) {
       params.push(type);
       query += ` WHERE event_type = $${params.length}`;
     }
-    query += ` ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
     params.push(lim, off);
+    query += ` ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
     const result = await pool.query(query, params);
     res.json({ events: result.rows, count: result.rows.length });
@@ -323,8 +366,8 @@ app.get('/api/admin/services', requireAuth, requireAdmin, async (req, res) => {
         clearTimeout(timeout);
         const data = await response.json();
         return { name: svc.name, status: 'up', details: data };
-      } catch (err) {
-        return { name: svc.name, status: 'down', error: err.message };
+      } catch {
+        return { name: svc.name, status: 'down', error: 'service unreachable' };
       }
     })
   );
@@ -366,12 +409,12 @@ app.get('/api/admin/diagnostics', requireAuth, requireAdmin, async (req, res) =>
   let dbStatus = 'unknown';
   let dbDetail = '';
   try {
-    const r = await pool.query('SELECT version()');
+    await pool.query('SELECT 1');
     dbStatus = 'connected';
-    dbDetail = r.rows[0].version;
-  } catch (err) {
+    dbDetail = 'ok';
+  } catch {
     dbStatus = 'error';
-    dbDetail = err.message;
+    dbDetail = 'database unreachable';
   }
 
   res.json({

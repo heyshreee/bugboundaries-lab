@@ -414,7 +414,7 @@ app.put('/api/tickets/:id', agentRequired, async (req, res) => {
       `UPDATE helpdesk.tickets
        SET status = COALESCE($1, status),
            priority = COALESCE($2, priority),
-           assigned_to = COALESCE($3, assigned_to),
+           agent_id = COALESCE($3, agent_id),
            category = COALESCE($4, category),
            updated_at = NOW()
        WHERE id = $5
